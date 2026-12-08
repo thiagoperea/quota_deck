@@ -1,7 +1,7 @@
 SHELL := /bin/sh
 
 .PHONY: setup format analyze test test-core test-app run-windows run-macos run-linux \
-	build-windows build-macos build-linux cli cli-install bump clean installer
+	build-windows build-macos build-linux cli cli-install bump check-release clean installer
 
 # Runner único cross-platform (Windows/macOS/Linux). Requer `dart` no PATH.
 setup:
@@ -17,12 +17,10 @@ test:
 	dart tool/tasks.dart test
 
 test-core:
-	cd packages/models && dart test
-	cd packages/core && dart test
-	cd packages/cli && dart test
+	dart tool/tasks.dart test-core
 
 test-app:
-	cd app && flutter test
+	dart tool/tasks.dart test-app
 
 run-windows:
 	dart tool/tasks.dart run-windows
@@ -49,10 +47,13 @@ cli:
 	dart tool/tasks.dart cli $(ARGS)
 
 cli-install:
-	cd packages/cli && dart pub global activate --source path .
+	dart tool/tasks.dart cli-install
 
 bump:
 	dart tool/tasks.dart bump $(ARGS)
+
+check-release:
+	dart tool/tasks.dart check-release $(ARGS)
 
 clean:
 	dart tool/tasks.dart clean

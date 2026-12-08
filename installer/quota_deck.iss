@@ -1,5 +1,7 @@
 ; Instalador Windows do QuotaDeck (Inno Setup 6+).
 ; Uso: iscc /DMyAppVersion=0.7.0 /DSourceDir=<...>\Release installer\quota_deck.iss
+; Pré-requisito na máquina do usuário: Microsoft Visual C++ Redistributable
+; (x64) — o runner Flutter depende dele e este instalador não o baixa.
 
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
@@ -22,7 +24,7 @@ DefaultDirName={localappdata}\Programs\QuotaDeck
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 DisableDirPage=auto
-LicenseFile=
+LicenseFile=..\LICENSE
 OutputDir=..\dist-installer
 OutputBaseFilename=quota_deck-{#MyAppVersion}-setup
 SetupIconFile=..\app\windows\runner\resources\app_icon.ico

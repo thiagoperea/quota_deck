@@ -25,7 +25,7 @@ const _changelogs = [
   'packages/cli/CHANGELOG.md',
 ];
 
-final _semver = RegExp(r'^\d+\.\d+\.\d+$');
+final _semver = RegExp(r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$');
 
 /// Raiz do repositório, resolvida a partir da localização deste script.
 Directory repoRoot() {
@@ -55,7 +55,7 @@ List<String> checkRelease(Directory root, {String? tag}) {
     final text = read(relative);
     if (text == null) continue;
     final match = RegExp(
-      r'^version:\s*(\d+\.\d+\.\d+)(?:\+\d+)?\s*$',
+      r'^version:\s*(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\+\d+)?\s*$',
       multiLine: true,
     ).firstMatch(text);
     if (match == null) {

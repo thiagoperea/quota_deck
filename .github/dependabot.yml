@@ -1,0 +1,31 @@
+version: 2
+updates:
+  # Actions de terceiros: o CI as pina por SHA, então o PR do Dependabot
+  # precisa trocar SHA + comentário de tag juntos (ver cabeçalho do ci.yml)
+  # e ser conferido à mão antes do merge.
+  - package-ecosystem: 'github-actions'
+    directory: '/'
+    schedule:
+      interval: 'weekly'
+
+  # Dart/Flutter: mantém pubspecs e lockfiles em dia. Pacotes path-dep
+  # internos são ignorados pelo Dependabot.
+  - package-ecosystem: 'pub'
+    directory: '/app'
+    schedule:
+      interval: 'weekly'
+
+  - package-ecosystem: 'pub'
+    directory: '/packages/models'
+    schedule:
+      interval: 'weekly'
+
+  - package-ecosystem: 'pub'
+    directory: '/packages/core'
+    schedule:
+      interval: 'weekly'
+
+  - package-ecosystem: 'pub'
+    directory: '/packages/cli'
+    schedule:
+      interval: 'weekly'
