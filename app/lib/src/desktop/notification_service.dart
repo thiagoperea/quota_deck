@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:local_notifier/local_notifier.dart';
+import 'package:quota_deck_core/quota_deck_core.dart' show chmodFile;
 import 'package:quota_deck_models/quota_deck_models.dart';
 
 import '../state/error_codes.dart';
@@ -15,8 +16,11 @@ class NotificationMessage {
 }
 
 /// Contrato mínimo para permitir um fake nos testes.
+///
+/// [show] devolve se o sistema aceitou a entrega: quem testa a notificação
+/// não pode receber "ok" de um serviço que nem estava pronto.
 abstract class Notifier {
-  Future<void> show(NotificationMessage message);
+  Future<bool> show(NotificationMessage message);
 }
 
 /// Notificações nativas via local_notifier (Windows/macOS/Linux).
@@ -45,8 +49,8 @@ class LocalNotificationService implements Notifier {
   Future<void> requestPermission() async {}
 
   @override
-  Future<void> show(NotificationMessage message) async {
-    if (!_ready) return;
+  Future<bool> show(NotificationMessage message) async {
+    if (!_ready) return false;
     try {
       final notification = LocalNotification(
         title: message.title,
@@ -54,8 +58,11 @@ class LocalNotificationService implements Notifier {
       );
       notification.onClick = () => onTap?.call();
       await notification.show();
+      return true;
     } catch (_) {
-      // Entrega best-effort: nunca derruba o painel.
+      // Entrega best-effort: nunca derruba o painel, mas quem perguntou
+      // fica sabendo que não entregou.
+      return false;
     }
   }
 }
@@ -256,17 +263,17 @@ class NotificationStateStore {
     if (f == null) return;
     try {
       await f.parent.create(recursive: true);
-      final tmp = File('${f.path}.tmp');
+      // Nome único: saves concorrentes (não aguardados) não podem colidir
+      // no mesmo `.tmp` e renomear o arquivo um do outro.
+      final tmp = File(
+        '${f.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp',
+      );
       await tmp.writeAsString(jsonEncode(policy.toJson()), flush: true);
       // `rename` substitui o destino de forma atômica (MoveFileEx com
       // REPLACE_EXISTING no Windows, rename(2) no POSIX). Apagar antes abria
       // uma janela em que uma queda deixava o estado sem arquivo nenhum.
       await tmp.rename(f.path);
-      if (!Platform.isWindows) {
-        try {
-          await Process.run('chmod', ['600', f.path]);
-        } catch (_) {}
-      }
+      await chmodFile(f);
     } catch (_) {}
   }
 }

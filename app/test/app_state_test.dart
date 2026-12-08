@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart' show ThemeMode;
+import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fake_api.dart';
@@ -50,7 +50,10 @@ class _GatedApi implements QuotaApi {
   );
 
   @override
-  Future<SnapshotEnvelope> refresh({ProviderId? provider}) async {
+  Future<SnapshotEnvelope> refresh({
+    ProviderId? provider,
+    bool forceDetect = false,
+  }) async {
     refreshCalls += 1;
     refreshedProviders.add(provider);
     final gate = Completer<void>();
@@ -748,6 +751,58 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 10));
       expect(api.refreshCalls, base + 1);
     });
+  });
+
+  test('notificação de teste devolve o resultado real do serviço', () async {
+    final okState = AppState(
+      SingleWindowApi(used: 10),
+      notifier: RecordingNotifier(),
+    );
+    addTearDown(okState.dispose);
+    expect(await okState.sendTestNotification(), isTrue);
+
+    final failState = AppState(
+      SingleWindowApi(used: 10),
+      notifier: FailingNotifier(),
+    );
+    addTearDown(failState.dispose);
+    expect(await failState.sendTestNotification(), isFalse);
+
+    final noneState = AppState(SingleWindowApi(used: 10));
+    addTearDown(noneState.dispose);
+    expect(await noneState.sendTestNotification(), isFalse);
+  });
+
+  test('estado de notificação só é salvo quando muda', () async {
+    final store = CountingNotificationStore();
+    final state = AppState(
+      SingleWindowApi(used: 85),
+      notifier: RecordingNotifier(),
+      notificationStore: store,
+    );
+    addTearDown(state.dispose);
+
+    await state.initialize();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    final afterFirst = store.saves;
+    expect(afterFirst, greaterThan(0));
+
+    await state.refresh(silent: true);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(store.saves, afterFirst);
+  });
+
+  test('aviso de bandeja vai para o estado uma única vez', () async {
+    final state = AppState(SingleWindowApi(used: 10));
+    addTearDown(state.dispose);
+    expect(state.trayWarning, isNull);
+
+    var notified = 0;
+    state.addListener(() => notified++);
+    state.setTrayWarning('sem bandeja');
+    state.setTrayWarning('sem bandeja');
+    expect(state.trayWarning, 'sem bandeja');
+    expect(notified, 1);
   });
 
   test('travessia com a janela ativa é registrada sem toast', () async {

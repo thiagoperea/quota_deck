@@ -51,7 +51,12 @@ class TrayService with TrayListener, WindowListener {
       await _updateTooltip();
     } catch (error) {
       // Sem bandeja o app continua utilizável como janela; fechar encerra.
+      // Isso aparece na janela em vez de só no log: processo invisível sem
+      // ícone é armadilha para o usuário.
       debugPrint('Tray indisponível: $error');
+      state.setTrayWarning(
+        'Ícone da bandeja indisponível: fechar a janela encerra o app.',
+      );
     }
     state.addListener(_onState);
     _initialized = true;
@@ -235,30 +240,42 @@ class TrayService with TrayListener, WindowListener {
     await openDashboardWindow(state);
   }
 
-  Future<void> _showSettings() async {
+  /// Mostra a janela e espera a rota raiz montar de verdade (fim do próximo
+  /// frame, com novas tentativas) em vez de um delay fixo de 120 ms — que em
+  /// boot frio perdia o clique silenciosamente e fora dele só atrasava.
+  Future<BuildContext?> _contextAfterShowingWindow() async {
     await openDashboardWindow(state);
-    await Future<void>.delayed(const Duration(milliseconds: 120));
-    final context = rootNavigatorKey.currentContext;
-    if (context != null) {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      await WidgetsBinding.instance.endOfFrame;
+      final context = rootNavigatorKey.currentContext;
+      if (context != null && context.mounted) return context;
+    }
+    return rootNavigatorKey.currentContext;
+  }
+
+  Future<void> _showSettings() async {
+    final context = await _contextAfterShowingWindow();
+    if (context != null && context.mounted) {
       // ignore: use_build_context_synchronously
       await showSettingsSheet(context);
     }
   }
 
   Future<void> _showCustomize() async {
-    await openDashboardWindow(state);
-    await Future<void>.delayed(const Duration(milliseconds: 120));
-    final context = rootNavigatorKey.currentContext;
-    if (context != null) {
+    final context = await _contextAfterShowingWindow();
+    if (context != null && context.mounted) {
       // ignore: use_build_context_synchronously
       await showCustomizePage(context);
     }
   }
 
   Future<void> _detectProviders() async {
-    await state.redetect();
-    final context = rootNavigatorKey.currentContext;
+    // A janela aparece antes (o usuário vê o painel durante a varredura);
+    // antes, o diálogo abria numa janela oculta e parecia não acontecer nada.
+    final context = await _contextAfterShowingWindow();
     if (context == null) return;
+    await state.redetect();
+    if (!context.mounted) return;
     final detections = state.detections;
     final installed = detections.where((item) => item.detected).length;
     final detail = detections.isEmpty

@@ -1,4 +1,6 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
@@ -320,6 +322,55 @@ void main() {
     expect(find.byKey(const Key('provider-wizard')), findsOneWidget);
     expect(find.text('Nenhuma ferramenta detectada'), findsOneWidget);
     expect(find.byKey(const Key('wizard-redetect')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('assistente abre durante a detecção e atualiza ao concluir', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final gate = Completer<void>();
+    final state = AppState(
+      FakeQuotaApi(
+        config: AppConfig.defaults().copyWith(
+          theme: 'dark',
+          refreshSeconds: 0,
+          onboardingCompleted: true,
+        ),
+        detectGate: gate,
+      ),
+    );
+    addTearDown(state.dispose);
+    await state.initialize();
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: QuotaDeckApp(compactOverride: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await openHeaderMenu(tester);
+    await tester.tap(find.byKey(const Key('header-wizard')));
+    // Sem pumpAndSettle aqui: com a detecção pendente o wizard mostra um
+    // indicador contínuo, que nunca "assenta".
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    final wizard = find.byKey(const Key('provider-wizard'));
+    expect(wizard, findsOneWidget);
+    // Detecção ainda em andamento: resumo vazio, sem travar a abertura.
+    expect(find.text('Nenhuma ferramenta detectada'), findsOneWidget);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: wizard, matching: find.text('OpenCode')),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 

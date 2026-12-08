@@ -154,21 +154,31 @@ class StartupService {
       case MacLaunchAgentPlan.nothing:
         return true;
       case MacLaunchAgentPlan.unloadAndDelete:
-        await Process.run('launchctl', ['unload', '-w', file.path]);
+        final unload = await Process.run('launchctl', [
+          'unload',
+          '-w',
+          file.path,
+        ]);
+        if (unload.exitCode != 0) return false;
         if (await file.exists()) await file.delete();
         return !await file.exists();
       case MacLaunchAgentPlan.rewriteAndReload:
+        // Unload pode falhar se não estava carregado: aí tanto faz.
         await Process.run('launchctl', ['unload', file.path]);
         await file.writeAsString(desired, flush: true);
         // A cópia iniciada pelo `RunAtLoad` chega com `--startup`, encontra
         // esta instância e sai sem abrir janela (ver main.dart).
-        await Process.run('launchctl', ['load', '-w', file.path]);
-        return true;
+        final reload = await Process.run('launchctl', [
+          'load',
+          '-w',
+          file.path,
+        ]);
+        return reload.exitCode == 0;
       case MacLaunchAgentPlan.writeAndLoad:
         await file.parent.create(recursive: true);
         await file.writeAsString(desired, flush: true);
-        await Process.run('launchctl', ['load', '-w', file.path]);
-        return true;
+        final load = await Process.run('launchctl', ['load', '-w', file.path]);
+        return load.exitCode == 0;
     }
   }
 

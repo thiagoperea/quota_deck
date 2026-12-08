@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
@@ -61,10 +61,13 @@ class _SlowRefreshApi extends FakeQuotaApi {
   Completer<void>? gate;
 
   @override
-  Future<SnapshotEnvelope> refresh({ProviderId? provider}) async {
+  Future<SnapshotEnvelope> refresh({
+    ProviderId? provider,
+    bool forceDetect = false,
+  }) async {
     final pending = gate;
     if (pending != null) await pending.future;
-    return super.refresh(provider: provider);
+    return super.refresh(provider: provider, forceDetect: forceDetect);
   }
 }
 

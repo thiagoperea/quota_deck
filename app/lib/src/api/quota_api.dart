@@ -48,7 +48,10 @@ class SummaryPayload {
 abstract class QuotaApi {
   Future<SummaryPayload> fetchSummary();
 
-  Future<SnapshotEnvelope> refresh({ProviderId? provider});
+  Future<SnapshotEnvelope> refresh({
+    ProviderId? provider,
+    bool forceDetect = false,
+  });
 
   /// Descobre apps/binários instalados e credenciais legíveis, sem rede.
   Future<List<DetectionResult>> detect();

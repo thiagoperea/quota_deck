@@ -161,13 +161,17 @@ class LocalQuotaApi implements QuotaApi {
   );
 
   @override
-  Future<SnapshotEnvelope> refresh({ProviderId? provider}) async {
+  Future<SnapshotEnvelope> refresh({
+    ProviderId? provider,
+    bool forceDetect = false,
+  }) async {
     if (serviceFactory != null) {
       final service = await _service();
-      return service.refresh(provider: provider);
+      return service.refresh(provider: provider, forceDetect: forceDetect);
     }
     final data = await _call('refresh', {
       if (provider != null) 'provider': provider.wireName,
+      'forceDetect': forceDetect,
     });
     return SnapshotEnvelope.fromJson(
       (data['envelope'] as Map).cast<String, dynamic>(),
@@ -268,6 +272,16 @@ class LocalQuotaApi implements QuotaApi {
   }
 }
 
+/// Chamada pendente no worker, com o timer que a declara travada. O timer
+/// é (re)armado quando o worker avisa que *começou* a executar (started):
+/// tempo de fila não é tempo de execução.
+class _PendingCall {
+  _PendingCall(this.completer);
+
+  final Completer<Map<String, dynamic>> completer;
+  Timer? timer;
+}
+
 /// Cliente RPC do isolate do core. Serializa modelos com `toJson`/`fromJson`.
 class _CoreClient {
   _CoreClient._(this._fromWorker, this._callTimeout) {
@@ -279,7 +293,7 @@ class _CoreClient {
   final Duration _callTimeout;
   Isolate? _isolate;
   SendPort? _toWorker;
-  final Map<int, Completer<Map<String, dynamic>>> _pending = {};
+  final Map<int, _PendingCall> _pending = {};
   final Completer<SendPort> _ready = Completer<SendPort>();
   int _nextId = 0;
   bool _closed = false;
@@ -337,8 +351,17 @@ class _CoreClient {
     if (message is! Map) return;
     final requestId = message['id'];
     if (requestId is! int) return;
-    final completer = _pending.remove(requestId);
-    if (completer == null || completer.isCompleted) return;
+    final pending = _pending[requestId];
+    if (pending == null) return;
+    if (message['started'] == true) {
+      // Saiu da fila e começou: o prazo de execução recomeça daqui.
+      _armTimer(requestId, pending);
+      return;
+    }
+    _pending.remove(requestId);
+    pending.timer?.cancel();
+    final completer = pending.completer;
+    if (completer.isCompleted) return;
     if (message['ok'] == true) {
       final data = message['data'];
       completer.complete(
@@ -371,11 +394,31 @@ class _CoreClient {
   }
 
   void _failPending(ApiException error) {
-    final completers = _pending.values.toList(growable: false);
+    final pendings = _pending.values.toList(growable: false);
     _pending.clear();
-    for (final completer in completers) {
-      if (!completer.isCompleted) completer.completeError(error);
+    for (final pending in pendings) {
+      pending.timer?.cancel();
+      if (!pending.completer.isCompleted) {
+        pending.completer.completeError(error);
+      }
     }
+  }
+
+  /// (Re)arma o prazo de execução de uma chamada: vale a partir de agora.
+  void _armTimer(int id, _PendingCall pending) {
+    pending.timer?.cancel();
+    pending.timer = Timer(_callTimeout, () {
+      if (!identical(_pending[id], pending)) return;
+      _pending.remove(id);
+      _dead = true;
+      if (!pending.completer.isCompleted) {
+        pending.completer.completeError(
+          const ApiException(
+            'O core demorou demais para responder. Tente novamente.',
+          ),
+        );
+      }
+    });
   }
 
   Future<Map<String, dynamic>> call(
@@ -391,22 +434,15 @@ class _CoreClient {
       );
     }
     final id = _nextId++;
-    final completer = Completer<Map<String, dynamic>>();
-    _pending[id] = completer;
+    final pending = _PendingCall(Completer<Map<String, dynamic>>());
+    _pending[id] = pending;
+    _armTimer(id, pending);
     _toWorker!.send({'id': id, 'op': op, 'args': args});
     try {
-      return await completer.future.timeout(
-        _callTimeout,
-        onTimeout: () {
-          _pending.remove(id);
-          _dead = true;
-          throw const ApiException(
-            'O core demorou demais para responder. Tente novamente.',
-          );
-        },
-      );
+      return await pending.completer.future;
     } finally {
-      _pending.remove(id);
+      pending.timer?.cancel();
+      if (identical(_pending[id], pending)) _pending.remove(id);
     }
   }
 
@@ -451,6 +487,9 @@ Future<void> _coreWorkerMain(List<Object?> args) async {
     final callArgs = rawArgs is Map
         ? rawArgs.cast<String, Object?>()
         : const <String, Object?>{};
+    // Aviso de início: o cliente só conta o timeout daqui em diante, então
+    // esperar atrás de outra chamada não mata esta.
+    host.send({'id': id, 'started': true});
     try {
       final core = await resolve();
       final data = await _dispatch(core, op, callArgs);
@@ -474,7 +513,12 @@ Future<Map<String, dynamic>> _dispatch(
       };
     case 'refresh':
       final provider = ProviderId.tryParse(args['provider']?.toString());
-      return {'envelope': (await core.refresh(provider: provider)).toJson()};
+      return {
+        'envelope': (await core.refresh(
+          provider: provider,
+          forceDetect: args['forceDetect'] == true,
+        )).toJson(),
+      };
     case 'detect':
       final detections = await core.detect();
       return {

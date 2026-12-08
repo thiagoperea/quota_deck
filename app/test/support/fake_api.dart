@@ -43,6 +43,7 @@ class FakeQuotaApi implements QuotaApi {
     this.failSettings = false,
     this.empty = false,
     this.installedProviders,
+    this.detectGate,
     FakeScenario? scenario,
     AppConfig? config,
   }) : _config =
@@ -66,6 +67,10 @@ class FakeQuotaApi implements QuotaApi {
   final bool failSettings;
   final bool empty;
   final Set<ProviderId>? installedProviders;
+
+  /// Quando presente, `detect()` só responde depois que o gate abre
+  /// (testes de wizard abrindo durante a detecção).
+  final Completer<void>? detectGate;
 
   AppConfig _config;
   late SnapshotEnvelope _envelope;
@@ -110,6 +115,7 @@ class FakeQuotaApi implements QuotaApi {
 
   @override
   Future<List<DetectionResult>> detect() async {
+    if (detectGate != null) await detectGate!.future;
     if (_scenario == FakeScenario.empty ||
         _scenario == FakeScenario.notInstalled) {
       return [
@@ -167,7 +173,10 @@ class FakeQuotaApi implements QuotaApi {
       .any((r) => r.errors.isNotEmpty);
 
   @override
-  Future<SnapshotEnvelope> refresh({ProviderId? provider}) async {
+  Future<SnapshotEnvelope> refresh({
+    ProviderId? provider,
+    bool forceDetect = false,
+  }) async {
     if (_scenario == FakeScenario.loading) {
       return Completer<SnapshotEnvelope>().future;
     }

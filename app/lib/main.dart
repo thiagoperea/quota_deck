@@ -2,6 +2,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -20,8 +21,29 @@ import 'src/desktop/update_service.dart';
 import 'src/desktop/window_mode.dart';
 import 'src/state/app_state.dart';
 
-Future<void> main(List<String> args) async {
+void main(List<String> args) {
+  // Erros fora do frame (timers, handlers `unawaited` da bandeja) não têm
+  // quem os escute: sem zona, viram exceção não tratada do isolate.
+  runZonedGuarded(
+    () => _main(args),
+    (error, stack) => debugPrint('Erro não tratado: $error\n$stack'),
+  );
+}
+
+void _installErrorHandlers() {
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+    debugPrint('Erro Flutter: ${details.exceptionAsString()}');
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    debugPrint('Erro não tratado (plataforma): $error\n$stack');
+    return true;
+  };
+}
+
+Future<void> _main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  _installErrorHandlers();
   await windowManager.ensureInitialized();
   final startHidden = launchedAtStartup(args);
 
@@ -88,6 +110,9 @@ Future<void> main(List<String> args) async {
     await tray.initialize();
   } catch (error) {
     debugPrint('Tray indisponível: $error');
+    state.setTrayWarning(
+      'Ícone da bandeja indisponível: fechar a janela encerra o app.',
+    );
   }
 
   runApp(

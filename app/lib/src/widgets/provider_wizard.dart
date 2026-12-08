@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:quota_deck_models/quota_deck_models.dart';
@@ -25,7 +25,10 @@ Future<void> showProviderWizard(
   final state = context.read<AppState>();
   if (!state.tryClaimWizard()) return;
   try {
-    await state.detectProviders();
+    // Abre já, sem esperar a varredura: o assistente escuta o AppState e
+    // mostra a detecção concluindo (antes, uma detecção travada atrasava a
+    // abertura até o timeout do worker, sem feedback nenhum).
+    unawaited(state.detectProviders());
     if (!context.mounted) return;
     await showDialog<void>(
       context: context,
@@ -59,6 +62,7 @@ class _ProviderWizardState extends State<_ProviderWizard> {
   @override
   void initState() {
     super.initState();
+    widget.state.addListener(_onStateChanged);
     if (!widget.firstRun) return;
     final installed = widget.state.installedProviders;
     final allAuthenticated =
@@ -68,6 +72,18 @@ class _ProviderWizardState extends State<_ProviderWizard> {
               widget.state.detectionFor(provider)?.authenticated == true,
         );
     if (allAuthenticated) _index = _steps.length;
+  }
+
+  /// Detecção/refresh de fundo atualiza status e passos sem o usuário
+  /// precisar interagir para "acordar" a tela.
+  void _onStateChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_onStateChanged);
+    super.dispose();
   }
 
   List<ProviderId> get _steps {
@@ -217,11 +233,19 @@ class _ProviderWizardState extends State<_ProviderWizard> {
       if (discard != true || !mounted) return;
     }
     // Fechar é uma decisão: sem isso o assistente reabria em toda inicialização.
+    // Se o save falhar, avisar aqui em vez de fechar como se tivesse salvo.
     final state = widget.state;
     if (!state.config.onboardingCompleted) {
-      await state.saveSettings(
+      final saved = await state.saveSettings(
         state.config.copyWith(onboardingCompleted: true),
       );
+      if (!saved) {
+        if (!mounted) return;
+        setState(
+          () => _error = state.error ?? 'Não foi possível salvar. O assistente pode reabrir na próxima vez.',
+        );
+        return;
+      }
     }
     if (!mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);

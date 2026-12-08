@@ -44,7 +44,10 @@ class _FakeQuotaService implements QuotaService {
   }) async => _envelope();
 
   @override
-  Future<SnapshotEnvelope> refresh({ProviderId? provider}) async {
+  Future<SnapshotEnvelope> refresh({
+    ProviderId? provider,
+    bool forceDetect = false,
+  }) async {
     refreshCalls++;
     return _envelope();
   }
@@ -180,6 +183,38 @@ void scriptedWorker(List<Object?> args) {
   });
 }
 
+/// Worker serial lento: cada operação leva 400 ms e avisa `started` quando
+/// começa de fato (depois de esperar as anteriores da fila).
+void slowWorker(List<Object?> args) {
+  final host = args[1] as SendPort;
+  final requests = ReceivePort();
+  host.send(requests.sendPort);
+  var chain = Future<void>.value();
+  requests.listen((message) {
+    if (message is! Map) return;
+    chain = chain.then((_) async {
+      final id = message['id'];
+      final op = message['op']?.toString() ?? '';
+      if (op == 'shutdown') {
+        requests.close();
+        return;
+      }
+      host.send({'id': id, 'started': true});
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      final Map<String, dynamic> data;
+      if (op == 'saveSettings') {
+        final callArgs = message['args'] as Map;
+        data = {'config': callArgs['config']};
+      } else if (op == 'settings') {
+        data = {'config': AppConfig.defaults().toJson()};
+      } else {
+        data = {'checks': <Object?>[]};
+      }
+      host.send({'id': id, 'ok': true, 'data': data});
+    });
+  });
+}
+
 void workerTests() {
   late Directory dir;
   late File mode;
@@ -232,6 +267,25 @@ void workerTests() {
     expect(config.refreshSeconds, greaterThan(0));
     expect(api.spawnCount, 2);
     expect(api.discardedClients, 1);
+  });
+
+  test('timeout conta da execução, não do tempo na fila (ack)', () async {
+    // Cada op leva 400 ms no worker serial. A segunda passa ~400 ms na fila:
+    // sem o ack `started`, o prazo de 650 ms venceria no meio da execução
+    // dela (termina aos ~800 ms); com o ack, o prazo recomeça ao executá-la.
+    final api = LocalQuotaApi(
+      paths: AppPaths(dir),
+      workerEntrypoint: slowWorker,
+      callTimeout: const Duration(milliseconds: 650),
+    );
+    addTearDown(api.close);
+
+    final first = api.fetchSettings();
+    final second = api.saveSettings(
+      AppConfig.defaults().copyWith(refreshSeconds: 90),
+    );
+    expect((await first).refreshSeconds, 60);
+    expect((await second).refreshSeconds, 90);
   });
 
   test('worker travado é encerrado antes de ser descartado', () async {

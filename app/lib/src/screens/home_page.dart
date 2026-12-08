@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -35,6 +35,40 @@ class HomePage extends StatefulWidget {
 
   @override
   State<HomePage> createState() => _HomePageState();
+}
+
+/// Aviso de que a bandeja não subiu: sem ele, fechar encerra o app sem o
+/// usuário saber que não há como reabrir pela bandeja.
+class _TrayWarningBanner extends StatelessWidget {
+  const _TrayWarningBanner({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = QdPalette.of(context);
+    return Container(
+      key: const Key('tray-warning-banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: palette.panel2,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.border),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.info_outline, size: 16, color: palette.yellow),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(color: palette.muted, fontSize: 12),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _HomePageState extends State<HomePage> {
@@ -156,6 +190,10 @@ class _HomePageState extends State<HomePage> {
                         if (state.update != null) ...[
                           const SizedBox(height: 10),
                           _UpdateBanner(state: state),
+                        ],
+                        if (state.trayWarning != null) ...[
+                          const SizedBox(height: 10),
+                          _TrayWarningBanner(message: state.trayWarning!),
                         ],
                         if (state.error != null && state.hasData) ...[
                           const SizedBox(height: 12),

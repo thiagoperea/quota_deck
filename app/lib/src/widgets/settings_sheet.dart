@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:quota_deck_models/quota_deck_models.dart';
 
@@ -43,7 +43,20 @@ class _SettingsSheetState extends State<SettingsSheet> {
   static const _refreshOptions = [30, 60, 120];
 
   @override
+  void initState() {
+    super.initState();
+    // Os campos editáveis são snapshot local (preservados), mas os resumos
+    // de detecção vêm do estado vivo em vez de congelarem na abertura.
+    widget.state.addListener(_onStateChanged);
+  }
+
+  void _onStateChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   void dispose() {
+    widget.state.removeListener(_onStateChanged);
     // Fechou sem salvar (arrastar, Esc, voltar): o preview não pode ficar.
     // Fora do frame atual, porque notificar durante o unmount é proibido.
     final state = widget.state;

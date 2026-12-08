@@ -36,10 +36,13 @@ class ScriptedApi extends FakeQuotaApi {
   }
 
   @override
-  Future<SnapshotEnvelope> refresh({ProviderId? provider}) {
+  Future<SnapshotEnvelope> refresh({
+    ProviderId? provider,
+    bool forceDetect = false,
+  }) {
     refreshCalls++;
     refreshedProviders.add(provider);
-    return super.refresh(provider: provider);
+    return super.refresh(provider: provider, forceDetect: forceDetect);
   }
 
   @override
@@ -104,7 +107,10 @@ class SingleWindowApi implements QuotaApi {
   );
 
   @override
-  Future<SnapshotEnvelope> refresh({ProviderId? provider}) async => _envelope();
+  Future<SnapshotEnvelope> refresh({
+    ProviderId? provider,
+    bool forceDetect = false,
+  }) async => _envelope();
 
   @override
   Future<List<DetectionResult>> detect() async => const [];
@@ -138,18 +144,33 @@ class RecordingNotifier implements Notifier {
   final List<NotificationMessage> shown = [];
 
   @override
-  Future<void> show(NotificationMessage message) async => shown.add(message);
+  Future<bool> show(NotificationMessage message) async {
+    shown.add(message);
+    return true;
+  }
 }
 
-/// Store em memória que conta quantas vezes o estado foi carregado.
+/// Notifier que sempre falha na entrega (para o teste honesto).
+class FailingNotifier implements Notifier {
+  @override
+  Future<bool> show(NotificationMessage message) async => false;
+}
+
+/// Store em memória que conta quantas vezes o estado foi carregado/salvo.
 class CountingNotificationStore extends NotificationStateStore {
   CountingNotificationStore() : super(null);
 
   int loads = 0;
+  int saves = 0;
 
   @override
   Future<NotificationPolicy> load() async {
     loads++;
     return NotificationPolicy();
+  }
+
+  @override
+  Future<void> save(NotificationPolicy policy) async {
+    saves++;
   }
 }

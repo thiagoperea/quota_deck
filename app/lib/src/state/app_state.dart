@@ -1,6 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:quota_deck_models/quota_deck_models.dart';
 
 import '../api/quota_api.dart';
@@ -92,6 +93,14 @@ class AppState extends ChangeNotifier {
   bool _summaryLoaded = false;
   bool _notificationStateLoaded = false;
 
+  /// Último JSON do estado de dedupe que consideramos persistido. A
+  /// avaliação roda a cada leitura; regrava só quando ele muda de fato
+  /// (antes era escrita + chmod a cada poll).
+  String? _lastSavedNotificationJson;
+
+  /// Aviso único quando a bandeja não pôde ser criada (definido no main).
+  String? _trayWarning;
+
   /// Momento da última leitura concluída com sucesso (refresh ou summary).
   DateTime? _lastRefreshCompletedAt;
 
@@ -119,7 +128,6 @@ class AppState extends ChangeNotifier {
   bool _miniMode = false;
   Future<void>? _detectionFuture;
   List<DetectionResult> _detections = const [];
-  List<DoctorCheck> _doctorChecks = const [];
 
   SnapshotEnvelope? get envelope => _envelope;
   AppConfig get config => _config;
@@ -129,12 +137,20 @@ class AppState extends ChangeNotifier {
   bool get saving => _saving;
   bool get hasData => _envelope != null;
   String? get error => _error;
-  List<DoctorCheck> get doctorChecks => _doctorChecks;
   List<DetectionResult> get detections => _detections;
   bool get detecting => _detecting;
 
   /// Release mais nova encontrada, se houver.
   UpdateInfo? get update => _update;
+
+  /// Motivo para avisar que a bandeja não existe (fechar encerra o app).
+  String? get trayWarning => _trayWarning;
+
+  void setTrayWarning(String? message) {
+    if (_trayWarning == message) return;
+    _trayWarning = message;
+    _safeNotify();
+  }
 
   /// Janela mini (popover da bandeja) em vez do painel completo.
   bool get miniMode => _miniMode;
@@ -437,6 +453,7 @@ class AppState extends ChangeNotifier {
     try {
       _notificationPolicy = await _notificationStore.load();
       _notificationStateLoaded = true;
+      _lastSavedNotificationJson = jsonEncode(_notificationPolicy.toJson());
     } catch (_) {
       // Sem estado salvo: começa do zero.
     }
@@ -519,13 +536,23 @@ class AppState extends ChangeNotifier {
   bool _queuedFull = false;
   final Set<ProviderId> _queuedProviders = <ProviderId>{};
   bool _nextSilent = true;
+  bool _nextForceDetect = false;
 
   /// Atualiza as quotas. Chamadas concorrentes não são descartadas: quem
   /// chega durante uma execução aguarda e pede uma nova rodada no final,
   /// devolvendo dados realmente frescos para botão e wizard. Os pedidos
   /// pendentes são somados (completo vence; provedores distintos são todos
   /// lidos).
-  Future<void> refresh({ProviderId? provider, bool silent = false}) {
+  ///
+  /// [forceDetect] revalida a detecção de instalados antes de ler. Por padrão
+  /// vale `!silent`: botão manual força (binário instalado depois do start
+  /// aparece), o polling silencioso não (sondar a cada ciclo custa caro).
+  Future<void> refresh({
+    ProviderId? provider,
+    bool silent = false,
+    bool? forceDetect,
+  }) {
+    final resolvedForceDetect = forceDetect ?? !silent;
     final running = _refreshFuture;
     if (running != null) {
       _refreshDirty = true;
@@ -535,9 +562,14 @@ class AppState extends ChangeNotifier {
         _queuedProviders.add(provider);
       }
       _nextSilent = _nextSilent && silent;
+      _nextForceDetect = _nextForceDetect || resolvedForceDetect;
       return running;
     }
-    final future = _drainRefresh(provider: provider, silent: silent);
+    final future = _drainRefresh(
+      provider: provider,
+      silent: silent,
+      forceDetect: resolvedForceDetect,
+    );
     _refreshFuture = future;
     return future;
   }
@@ -545,18 +577,21 @@ class AppState extends ChangeNotifier {
   Future<void> _drainRefresh({
     ProviderId? provider,
     bool silent = false,
+    bool forceDetect = false,
   }) async {
     // `null` na lista = refresh completo.
     var targets = <ProviderId?>[provider];
     var nextSilent = silent;
+    var nextForceDetect = forceDetect;
     _refreshing = true;
     _nextSilent = true;
+    _nextForceDetect = false;
     if (!nextSilent) _safeNotify();
     try {
       while (true) {
         _refreshDirty = false;
         for (final target in targets) {
-          await _refreshOnce(provider: target);
+          await _refreshOnce(provider: target, forceDetect: nextForceDetect);
           if (_disposed) return;
         }
         if (!_refreshDirty) break;
@@ -567,6 +602,8 @@ class AppState extends ChangeNotifier {
         _queuedProviders.clear();
         nextSilent = _nextSilent;
         _nextSilent = true;
+        nextForceDetect = _nextForceDetect;
+        _nextForceDetect = false;
         if (!nextSilent) _safeNotify();
       }
     } finally {
@@ -578,9 +615,15 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> _refreshOnce({ProviderId? provider}) async {
+  Future<void> _refreshOnce({
+    ProviderId? provider,
+    bool forceDetect = false,
+  }) async {
     try {
-      final fresh = await _api.refresh(provider: provider);
+      final fresh = await _api.refresh(
+        provider: provider,
+        forceDetect: forceDetect,
+      );
       if (_disposed) return;
       // O core devolve só o provedor pedido: junta ao envelope atual em vez
       // de sumir com os outros cards.
@@ -756,15 +799,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> loadDoctor() async {
-    try {
-      _doctorChecks = await _api.fetchDoctor();
-    } catch (_) {
-      _doctorChecks = const [];
-    }
-    _safeNotify();
-  }
-
   Future<void> detectProviders({bool force = false}) {
     if (force) {
       _detectionFuture = null;
@@ -893,16 +927,17 @@ class AppState extends ChangeNotifier {
   }
 
   /// Envia uma notificação de teste para validar a entrega no sistema.
+  /// Devolve o resultado real do serviço — "enviado" quando ele não estava
+  /// pronto era mentira silenciosa.
   Future<bool> sendTestNotification() async {
     final notifier = _notifier;
     if (notifier == null) return false;
-    await notifier.show(
+    return notifier.show(
       const NotificationMessage(
         title: 'QuotaDeck',
         body: 'Notificações ativas. Você será avisado ao cruzar os limites.',
       ),
     );
-    return true;
   }
 
   Future<void> _evaluateNotifications(SnapshotEnvelope envelope) async {
@@ -920,7 +955,11 @@ class AppState extends ChangeNotifier {
         await notifier.show(message);
       }
     }
-    if (messages.isNotEmpty || _notificationStore.file != null) {
+    // Persiste só quando o estado muda de fato: `evaluate` roda a cada
+    // leitura e, sem mudança, regravar era escrita + chmod por poll.
+    final serialized = jsonEncode(_notificationPolicy.toJson());
+    if (serialized != _lastSavedNotificationJson) {
+      _lastSavedNotificationJson = serialized;
       await _notificationStore.save(_notificationPolicy);
     }
   }
