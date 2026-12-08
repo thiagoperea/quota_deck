@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.8.0
+
+Revisão completa de código: correção de bugs, timeouts e processos mais
+robustos e um fluxo de release mais seguro. Sem mudança de contrato nos dados
+locais.
+
+### Dashboard e bandeja
+- **Atualizar um provedor não apaga mais os outros:** o refresh parcial agora
+  é mesclado ao painel (cards, tooltip, resumo e notificações mantêm os demais).
+- Reabrir o app pela bandeja, minimizar e restaurar atualizam o estado da
+  janela (polling, notificações e layout mini ficam corretos).
+- O polling começa mesmo se a primeira carga falhar (retry com backoff) e segue
+  lento com a janela oculta, então a bandeja não congela.
+- A tela de Configurações fecha sem esperar um refresh completo.
+- Detecção e preview de tema não sobrescrevem mais as suas escolhas.
+
+### Core
+- Orçamento de tempo compartilhado por provedor: o limite externo passou de 12 s
+  para 22 s e os fallbacks (token do Desktop, `wham`, HTTPS) passam a rodar.
+- **Codex no Windows:** usa o binário resolvido, encerra a árvore de processos
+  e lê o stderr; só a janela limitada é marcada como limitada.
+- **Claude:** um 429 não gera mais duas chamadas por poll e mantém o backoff.
+- macOS: o Keychain tem timeout e a chave é cacheada (antes um prompt travava o
+  refresh inteiro).
+- Limiares configurados passam a valer para o status; histórico SQLite mais
+  seguro com app e CLI abertos juntos; erro de leitura do banco do OpenCode não
+  vira mais "sem credencial".
+- Detecção Desktop vs CLI ignora os processos do próprio QuotaDeck.
+- Redação de segredos cobre JSON e `Bearer` em base64; datas numéricas e
+  `Retry-After` em HTTP-date são lidos corretamente.
+
+### Aplicação, instância única e login
+- Worker isolate: fecha workers travados, evita spawn duplo e falha rápido se
+  o worker cair.
+- Instância única com handshake por usuário: outro programa na porta 47831 deixa
+  de impedir o app de abrir.
+- macOS: `--startup` chega ao Dart e o LaunchAgent só é recarregado quando muda.
+- Notificações: um 429 com janelas válidas ainda alerta; dedupe por superfície
+  e gravação atômica.
+- Atualização: versões com pré-release comparadas por SemVer e dispensa do
+  banner lembrada por versão.
+
+### CLI
+- `qdeck statusline` sai com `0` mesmo com falha parcial (`--strict` restaura);
+  aceita `--provider`, `--no-cache` e `--ttl`.
+- `doctor` com falha sai com `6`; `history` sem amostras sai com `7`;
+  `--no-color`/`NO_COLOR` tratados; `watch` encerra limpo com Ctrl+C.
+
+### Release e documentação
+- O release publica `SHA256SUMS`; `SECURITY.md` diz o que ainda não existe
+  (Authenticode e SBOM).
+- Job `verify` valida tag, pubspecs, constantes de versão e CHANGELOGs antes dos
+  builds; o release não depende mais do macOS; actions pinadas por SHA.
+- `home_page.dart` e `provider_wizard.dart` divididos em arquivos menores, sem
+  mudança visual.
+
 ## 0.7.2
 
 ### Bandeja no macOS
