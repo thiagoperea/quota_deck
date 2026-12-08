@@ -41,6 +41,44 @@ class FakeProcessRunner implements ProcessRunner {
   }
 }
 
+/// Runner programável: responde por função e registra cada chamada.
+class ScriptedProcessRunner implements ProcessRunner {
+  ScriptedProcessRunner(this.handler, {this.sessions = const {}});
+
+  final ProcessResultData? Function(String executable, List<String> args)
+  handler;
+  final Map<String, ProcessSession> sessions;
+  final List<String> calls = [];
+  final List<Duration> timeouts = [];
+  final List<String> started = [];
+
+  @override
+  Future<ProcessResultData> run(
+    String executable,
+    List<String> args, {
+    Map<String, String>? environment,
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    calls.add('$executable ${args.join(' ')}'.trim());
+    timeouts.add(timeout);
+    return handler(executable, args) ??
+        const ProcessResultData(exitCode: 1, stdout: '', stderr: 'not found');
+  }
+
+  @override
+  Future<ProcessSession> start(
+    String executable,
+    List<String> args, {
+    Map<String, String>? environment,
+  }) async {
+    final key = '$executable ${args.join(' ')}'.trim();
+    started.add(key);
+    final session = sessions[key];
+    if (session == null) throw ProcessException(executable, args, 'not found');
+    return session;
+  }
+}
+
 class FakeProcessSession implements ProcessSession {
   final _out = StreamController<String>.broadcast();
   final _err = StreamController<String>.broadcast();

@@ -1,7 +1,16 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:quota_deck_models/quota_deck_models.dart';
+
+final Random _tmpRandom = Random();
+
+/// Arquivo temporário exclusivo deste processo (`<alvo>.<pid>.<aleatório>.tmp`)
+/// para escrita atômica por rename.
+File uniqueTempFile(File target) => File(
+  '${target.path}.$pid.${_tmpRandom.nextInt(1 << 32).toRadixString(36)}.tmp',
+);
 
 class CacheEntry {
   final ProviderSnapshot snapshot;
@@ -176,6 +185,7 @@ class SnapshotCache {
   Future<void> save() async {
     final f = file;
     if (f == null || !_dirty) return;
+    File? tmp;
     try {
       await f.parent.create(recursive: true);
       final payload = {
@@ -192,7 +202,9 @@ class SnapshotCache {
             entry.key: formatDate(entry.value),
         },
       };
-      final tmp = File('${f.path}.tmp');
+      // Nome único: app e CLI (ou duas instâncias) salvando ao mesmo tempo
+      // não podem gravar/renomear o mesmo `.tmp`.
+      tmp = uniqueTempFile(f);
       await tmp.writeAsString(jsonEncode(payload), flush: true);
       if (!Platform.isWindows) {
         try {
@@ -212,6 +224,9 @@ class SnapshotCache {
       await tmp.rename(f.path);
       _dirty = false;
     } catch (_) {
+      try {
+        if (tmp != null && tmp.existsSync()) tmp.deleteSync();
+      } catch (_) {}
       // Cache é descartável: falha não deve derrubar o painel.
     }
   }

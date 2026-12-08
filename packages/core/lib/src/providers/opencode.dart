@@ -21,7 +21,8 @@ class OpenCodeProvider implements ProviderAdapter {
   @override
   Future<DetectionResult> detect(ProviderContext ctx) async {
     final db = _existingDb(ctx);
-    final cred = _readCredential(ctx);
+    final credRead = _readCredential(ctx);
+    final cred = credRead.credential;
     final running = await ctx.discovery.isRunning(const [
       'opencode',
       'opencode-cli',
@@ -50,7 +51,9 @@ class OpenCodeProvider implements ProviderAdapter {
                     : AppPaths.maskPath(desktopDir, env: ctx.env))
               : AppPaths.maskPath(db.path, env: ctx.env),
           account: seenAccount == null ? null : maskEmail(seenAccount),
-          reason: cred == null
+          reason: credRead.unreadable
+              ? 'Banco do OpenCode ocupado ou ilegível agora; tente de novo.'
+              : cred == null
               ? 'OpenCode Desktop detectado, mas sem credencial legível.'
               : 'Credencial ${cred.type} do OpenCode Desktop.',
           action: cred == null
@@ -78,7 +81,18 @@ class OpenCodeProvider implements ProviderAdapter {
 
   @override
   Future<ProviderSnapshot> read(ProviderContext ctx) async {
-    final cred = _readCredential(ctx);
+    final credRead = _readCredential(ctx);
+    if (credRead.unreadable) {
+      // Banco travado (SQLITE_BUSY) ou corrompido não é "sem login".
+      throw QdeckException(
+        code: QdeckErrorCode.credentialUnreadable,
+        provider: id,
+        message:
+            'Não foi possível ler a credencial no banco do OpenCode '
+            '(${credRead.reason ?? 'erro de SQLite'}). Tente de novo em instantes.',
+      );
+    }
+    final cred = credRead.credential;
     if (cred == null) {
       final db = _existingDb(ctx);
       if (db == null) {
@@ -110,7 +124,7 @@ class OpenCodeProvider implements ProviderAdapter {
 
     final response = await ctx.http
         .get(Uri.parse('https://opencode.ai/zen/go/v1/usage'), headers: headers)
-        .timeout(const Duration(seconds: 15));
+        .timeout(ctx.stepTimeout(StepTimeouts.http));
 
     if (response.statusCode == 401) {
       throw QdeckException(
@@ -225,14 +239,17 @@ class OpenCodeProvider implements ProviderAdapter {
             : 'Encontrado em ${AppPaths.maskPath(found.path, env: ctx.env)}',
       ),
     );
-    final cred = _readCredential(ctx);
+    final credRead = _readCredential(ctx);
+    final cred = credRead.credential;
     checks.add(
       DoctorCheck(
         provider: id,
         id: 'credential',
         label: 'Credencial',
         status: cred == null ? DoctorStatus.fail : DoctorStatus.ok,
-        message: cred == null
+        message: credRead.unreadable
+            ? 'Banco ilegível agora (${credRead.reason ?? 'SQLite'}).'
+            : cred == null
             ? 'Nenhuma credencial opencode-go/opencode ativa.'
             : 'Tipo ${cred.type}; org ${cred.orgId == null ? 'n/a' : 'presente'}; '
                   'token presente.',
@@ -311,12 +328,15 @@ class OpenCodeProvider implements ProviderAdapter {
     return null;
   }
 
-  _OpenCodeCredential? _readCredential(ProviderContext ctx) {
+  _CredentialRead _readCredential(ProviderContext ctx) {
     final db = _existingDb(ctx);
-    if (db == null) return null;
+    if (db == null) return const _CredentialRead.none();
     Database? database;
     try {
       database = sqlite3.open(db.path, mode: OpenMode.readOnly);
+      // O OpenCode escreve no mesmo banco: sem busy_timeout, qualquer escrita
+      // concorrente vira SQLITE_BUSY na hora. Curto, pois a chamada é síncrona.
+      database.execute('PRAGMA busy_timeout = 750;');
       ResultSet rows;
       try {
         rows = database.select(
@@ -325,17 +345,25 @@ class OpenCodeProvider implements ProviderAdapter {
           "ORDER BY CASE WHEN integration_id = 'opencode-go' THEN 0 ELSE 1 END "
           "LIMIT 1",
         );
-      } on SqliteException {
-        rows = database.select(
-          "SELECT value FROM credential "
-          "WHERE integration_id IN ('opencode-go','opencode') LIMIT 1",
-        );
+      } on SqliteException catch (e) {
+        if (_isMissingSchema(e)) {
+          if (e.message.contains('no such table')) {
+            return _CredentialRead.of(_readAccount(database));
+          }
+          // Versão antiga sem a coluna `active`.
+          rows = database.select(
+            "SELECT value FROM credential "
+            "WHERE integration_id IN ('opencode-go','opencode') LIMIT 1",
+          );
+        } else {
+          rethrow;
+        }
       }
-      if (rows.isEmpty) return _readAccount(database);
+      if (rows.isEmpty) return _CredentialRead.of(_readAccount(database));
       final raw = rows.first['value'];
-      if (raw == null) return _readAccount(database);
+      if (raw == null) return _CredentialRead.of(_readAccount(database));
       final decoded = jsonDecode(raw.toString());
-      if (decoded is! Map) return _readAccount(database);
+      if (decoded is! Map) return _CredentialRead.of(_readAccount(database));
 
       final type = (decoded['type'] ?? 'key').toString();
       String? token;
@@ -357,21 +385,36 @@ class OpenCodeProvider implements ProviderAdapter {
           decoded['access_token']?.toString() ??
           decoded['token']?.toString() ??
           decoded['key']?.toString();
-      if (token == null || token.isEmpty) return _readAccount(database);
-      return _OpenCodeCredential(
-        token: token,
-        orgId: orgId,
-        type: type,
-        email: email,
-        plan: orgName,
+      if (token == null || token.isEmpty) {
+        return _CredentialRead.of(_readAccount(database));
+      }
+      return _CredentialRead.of(
+        _OpenCodeCredential(
+          token: token,
+          orgId: orgId,
+          type: type,
+          email: email,
+          plan: orgName,
+        ),
+      );
+    } on SqliteException catch (e) {
+      ctx.log('OpenCode: SQLite ${e.resultCode} ao ler credencial.');
+      return _CredentialRead.unreadable(
+        e.resultCode == 5 || e.resultCode == 6
+            ? 'banco ocupado'
+            : 'erro de SQLite ${e.resultCode}',
       );
     } catch (e) {
       ctx.log('OpenCode: falha ao ler credencial (${e.runtimeType}).');
-      return null;
+      return const _CredentialRead.none();
     } finally {
       database?.close();
     }
   }
+
+  static bool _isMissingSchema(SqliteException e) =>
+      e.message.contains('no such table') ||
+      e.message.contains('no such column');
 
   _OpenCodeCredential? _readAccount(Database database) {
     try {
@@ -392,6 +435,22 @@ class OpenCodeProvider implements ProviderAdapter {
       return null;
     }
   }
+}
+
+/// Distingue "sem credencial" de "não deu para ler o banco agora".
+class _CredentialRead {
+  const _CredentialRead.none()
+    : credential = null,
+      unreadable = false,
+      reason = null;
+  const _CredentialRead.unreadable(this.reason)
+    : credential = null,
+      unreadable = true;
+  const _CredentialRead.of(this.credential) : unreadable = false, reason = null;
+
+  final _OpenCodeCredential? credential;
+  final bool unreadable;
+  final String? reason;
 }
 
 class _OpenCodeCredential {

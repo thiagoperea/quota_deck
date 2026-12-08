@@ -180,21 +180,21 @@ class AntigravityProvider implements ProviderAdapter {
           'weekly' => WindowKind.weekly,
           _ => WindowKind.unknown,
         };
-        windows.add(
-          QuotaWindow(
-            id: bucket['bucketId']?.toString() ?? window,
-            label: labelForWindow(window, bucket['displayName']?.toString()),
-            kind: kind,
-            group: groupName,
-            usedPercent: used,
-            remainingPercent: clampPercent(remaining * 100.0),
-            resetsAt: parseDate(bucket['resetTime']),
-            status: statusForUsed(used),
-            source: SourceKind.rpc,
-          ),
+        final quota = QuotaWindow(
+          id: bucket['bucketId']?.toString() ?? window,
+          label: labelForWindow(window, bucket['displayName']?.toString()),
+          kind: kind,
+          group: groupName,
+          usedPercent: used,
+          remainingPercent: clampPercent(remaining * 100.0),
+          resetsAt: parseDate(bucket['resetTime']),
+          status: statusForUsed(used),
+          source: SourceKind.rpc,
         );
+        windows.add(quota);
       }
     }
+    _disambiguateIds(windows);
 
     if (windows.isEmpty) {
       throw QdeckException(
@@ -265,25 +265,74 @@ class AntigravityProvider implements ProviderAdapter {
     return checks;
   }
 
+  /// Ids únicos entre grupos: o mesmo `bucketId` (ex.: `5h`) em dois grupos
+  /// colidia no cache/histórico/visibilidade. Só os ids repetidos ganham o
+  /// prefixo do grupo; os que já eram únicos ficam estáveis.
+  static void _disambiguateIds(List<QuotaWindow> windows) {
+    final counts = <String, int>{};
+    for (final window in windows) {
+      counts[window.id] = (counts[window.id] ?? 0) + 1;
+    }
+    if (!counts.values.any((count) => count > 1)) return;
+    final used = <String>{};
+    for (var i = 0; i < windows.length; i++) {
+      final window = windows[i];
+      if ((counts[window.id] ?? 0) < 2) {
+        used.add(window.id);
+        continue;
+      }
+      final slug = (window.group ?? 'grupo')
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+          .replaceAll(RegExp(r'^-+|-+$'), '');
+      var id = '${slug.isEmpty ? 'grupo' : slug}:${window.id}';
+      var n = 2;
+      while (!used.add(id)) {
+        id = '${slug.isEmpty ? 'grupo' : slug}:${window.id}-${n++}';
+      }
+      windows[i] = QuotaWindow(
+        id: id,
+        label: window.label,
+        kind: window.kind,
+        group: window.group,
+        usedPercent: window.usedPercent,
+        remainingPercent: window.remainingPercent,
+        resetsAt: window.resetsAt,
+        status: window.status,
+        source: window.source,
+      );
+    }
+  }
+
   Future<File?> _findHub(ProviderContext ctx) async {
     final dir = AppPaths.antigravityDaemonDir(env: ctx.env);
     if (!dir.existsSync()) return null;
-    final files = dir
-        .listSync()
-        .whereType<File>()
-        .where(
-          (f) => f.path.split(Platform.pathSeparator).last.startsWith('hub_'),
-        )
-        .toList(growable: false);
-    if (files.isEmpty) return null;
-    files.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
+    // O daemon apaga/reescreve hubs a qualquer momento: arquivo que some
+    // entre o list e o stat é ignorado em vez de derrubar a leitura.
+    final dated = <(File, DateTime)>[];
+    try {
+      for (final entity in dir.listSync()) {
+        if (entity is! File) continue;
+        if (!p.basename(entity.path).startsWith('hub_')) continue;
+        try {
+          dated.add((entity, entity.lastModifiedSync()));
+        } on FileSystemException {
+          continue;
+        }
+      }
+    } on FileSystemException {
+      return null;
+    }
+    if (dated.isEmpty) return null;
+    dated.sort((a, b) => b.$2.compareTo(a.$2));
     // Prefere o hub mais recente cujo language_server realmente está vivo.
-    for (final file in files) {
+    // Uma única listagem de processos serve para todos os hubs.
+    for (final (file, _) in dated) {
       final meta = _readHub(file);
       if (meta == null) continue;
       if (await _pidAlive(ctx, meta.pid)) return file;
     }
-    return files.first;
+    return dated.first.$1;
   }
 
   _AntigravityHub? _readHub(File file) {
@@ -304,6 +353,14 @@ class AntigravityProvider implements ProviderAdapter {
 
   Future<bool> _pidAlive(ProviderContext ctx, int pid) async {
     if (pid <= 0) return false;
+    // Uma listagem compartilhada (TTL curto) em vez de um tasklist por hub;
+    // confere também o nome, já que o PID pode ter sido reaproveitado.
+    final alive = await ctx.discovery.isPidAlive(
+      pid,
+      expectedNames: const ['language_server', 'antigravity'],
+    );
+    if (alive != null) return alive;
+    // Listagem indisponível: sonda só este PID.
     try {
       if (Platform.isWindows) {
         final result = await ctx.process.run('tasklist', [
@@ -344,7 +401,7 @@ class AntigravityProvider implements ProviderAdapter {
               headers: headers,
               body: body,
             )
-            .timeout(const Duration(seconds: 15));
+            .timeout(ctx.stepTimeout(StepTimeouts.localRpc));
         _checkStatus(response, meta);
         return response;
       } catch (e) {
@@ -367,7 +424,7 @@ class AntigravityProvider implements ProviderAdapter {
               headers: headers,
               body: body,
             )
-            .timeout(const Duration(seconds: 15));
+            .timeout(ctx.stepTimeout(StepTimeouts.localRpc));
         _checkStatus(response, meta);
         return response;
       } finally {

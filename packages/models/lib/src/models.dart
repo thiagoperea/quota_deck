@@ -1069,8 +1069,20 @@ DateTime? parseDate(dynamic value) {
   }
   final s = value.toString().trim();
   if (s.isEmpty) return null;
+  // Epoch como string ("1794163949" / "1794163949000"): antes virava null.
+  final numeric = num.tryParse(s);
+  if (numeric != null) return parseDate(numeric);
+  // ISO sem fuso (ex.: "2026-11-08T12:00:00") é tratado como UTC: as APIs
+  // dos provedores falam UTC, e interpretar como hora local deslocava o reset.
+  if (_isoWithoutZone.hasMatch(s)) {
+    return DateTime.tryParse('${s.replaceFirst(' ', 'T')}Z')?.toUtc();
+  }
   return DateTime.tryParse(s)?.toUtc();
 }
+
+final RegExp _isoWithoutZone = RegExp(
+  r'^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$',
+);
 
 String? formatDate(DateTime? value) =>
     value?.toUtc().toIso8601String().replaceFirst(RegExp(r'\.000Z$'), 'Z');

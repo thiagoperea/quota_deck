@@ -5,6 +5,19 @@ import 'package:path/path.dart' as p;
 
 import 'process_runner.dart';
 
+/// Um processo visto na última listagem do sistema.
+class RunningProcess {
+  const RunningProcess({required this.pid, required this.name, this.path});
+
+  final int pid;
+
+  /// Nome em minúsculas, sem `.exe`.
+  final String name;
+
+  /// Caminho completo do executável, quando a listagem já traz (macOS).
+  final String? path;
+}
+
 /// Sondas locais baratas (sem rede) para descobrir o que está instalado.
 class SystemDiscovery {
   SystemDiscovery(this.process, {this.env, this.now});
@@ -13,33 +26,38 @@ class SystemDiscovery {
   final Map<String, String>? env;
   final DateTime Function()? now;
 
-  Future<Set<String>>? _running;
-  DateTime? _runningAt;
+  Future<List<RunningProcess>?>? _table;
+  DateTime? _tableAt;
   final Map<String, Future<String?>> _which = {};
+  final Map<int, String?> _paths = {};
 
   /// Esquece tudo que foi descoberto: usado pelo "Verificar agora", que
   /// precisa ver binários instalados depois da abertura do app.
   void invalidate() {
-    _running = null;
-    _runningAt = null;
+    _table = null;
+    _tableAt = null;
     _which.clear();
+    _paths.clear();
   }
 
-  Future<Set<String>> runningProcesses({
+  /// Uma única listagem de processos, compartilhada por todos os provedores
+  /// dentro do [ttl]. `null` quando a listagem falhou (desconhecido).
+  Future<List<RunningProcess>?> processTable({
     Duration ttl = const Duration(minutes: 5),
   }) {
     final clock = now?.call() ?? DateTime.now();
-    final current = _running;
+    final current = _table;
     if (current != null &&
-        _runningAt != null &&
-        clock.difference(_runningAt!) <= ttl) {
+        _tableAt != null &&
+        clock.difference(_tableAt!) <= ttl) {
       return current;
     }
-    _runningAt = clock;
-    return _running = _listRunning().catchError((_) => <String>{});
+    _tableAt = clock;
+    _paths.clear();
+    return _table = _listTable().catchError((_) => null);
   }
 
-  Future<Set<String>> _listRunning() async {
+  Future<List<RunningProcess>?> _listTable() async {
     try {
       if (Platform.isWindows) {
         final result = await process.run('tasklist', [
@@ -47,44 +65,204 @@ class SystemDiscovery {
           'CSV',
           '/NH',
         ], timeout: const Duration(seconds: 5));
-        if (!result.ok) return <String>{};
-        final names = <String>{};
-        for (final line in result.stdout.split(RegExp(r'\r?\n'))) {
-          final match = RegExp(r'^"([^"]+)"').firstMatch(line.trim());
-          if (match == null) continue;
-          var name = match.group(1)!.toLowerCase();
-          if (name.endsWith('.exe')) {
-            name = name.substring(0, name.length - 4);
-          }
-          names.add(name);
-        }
-        return names;
+        if (!result.ok) return null;
+        return parseTasklistCsv(result.stdout);
       }
       final result = await process.run('ps', [
         '-A',
         '-o',
-        'comm=',
+        'pid=,comm=',
       ], timeout: const Duration(seconds: 5));
-      if (!result.ok) return <String>{};
-      return result.stdout
-          .split(RegExp(r'\r?\n'))
-          .map((line) => p.basename(line.trim()).toLowerCase())
-          .where((line) => line.isNotEmpty)
-          .toSet();
+      if (!result.ok) return null;
+      return parsePs(result.stdout);
     } catch (_) {
-      return <String>{};
+      return null;
     }
   }
 
-  Future<bool> isRunning(Iterable<String> names) async {
-    final running = await runningProcesses();
+  /// `tasklist /FO CSV /NH`: `"nome.exe","1234",...`.
+  static List<RunningProcess> parseTasklistCsv(String stdout) {
+    final out = <RunningProcess>[];
+    final row = RegExp(r'^"([^"]+)","(\d+)"');
+    for (final line in stdout.split(RegExp(r'\r?\n'))) {
+      final match = row.firstMatch(line.trim());
+      if (match == null) continue;
+      out.add(
+        RunningProcess(
+          pid: int.parse(match.group(2)!),
+          name: _normalizeName(match.group(1)!),
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// `ps -A -o pid=,comm=`: no macOS `comm` é o caminho completo.
+  static List<RunningProcess> parsePs(String stdout) {
+    final out = <RunningProcess>[];
+    final row = RegExp(r'^\s*(\d+)\s+(.+)$');
+    for (final line in stdout.split(RegExp(r'\r?\n'))) {
+      final match = row.firstMatch(line);
+      if (match == null) continue;
+      final comm = match.group(2)!.trim();
+      if (comm.isEmpty) continue;
+      out.add(
+        RunningProcess(
+          pid: int.parse(match.group(1)!),
+          name: _normalizeName(p.basename(comm)),
+          path: comm.startsWith('/') ? comm : null,
+        ),
+      );
+    }
+    return out;
+  }
+
+  static String _normalizeName(String raw) {
+    var name = raw.trim().toLowerCase();
+    if (name.endsWith('.exe')) name = name.substring(0, name.length - 4);
+    return name;
+  }
+
+  static bool _isOwn(int processId) =>
+      processId == pid || ownChildPids.contains(processId);
+
+  static bool _nameMatches(String proc, Iterable<String> names) {
     for (final name in names) {
       final needle = name.toLowerCase();
-      for (final proc in running) {
-        if (proc == needle || proc.startsWith('$needle.')) return true;
-      }
+      if (proc == needle || proc.startsWith('$needle.')) return true;
     }
     return false;
+  }
+
+  /// Compatibilidade: nomes dos processos em execução (sem os nossos filhos).
+  Future<Set<String>> runningProcesses({
+    Duration ttl = const Duration(minutes: 5),
+  }) async {
+    final table = await processTable(ttl: ttl) ?? const <RunningProcess>[];
+    return {
+      for (final proc in table)
+        if (!_isOwn(proc.pid)) proc.name,
+    };
+  }
+
+  /// Algum processo com esses nomes, ignorando os que o QuotaDeck iniciou.
+  Future<bool> isRunning(Iterable<String> names) async {
+    final table = await processTable() ?? const <RunningProcess>[];
+    return table.any(
+      (proc) => !_isOwn(proc.pid) && _nameMatches(proc.name, names),
+    );
+  }
+
+  /// `true`/`false` se a listagem respondeu; `null` se não deu para saber.
+  ///
+  /// Com [expectedNames], um PID reaproveitado por outro programa conta como
+  /// morto.
+  Future<bool?> isPidAlive(
+    int processId, {
+    Iterable<String>? expectedNames,
+    Duration ttl = const Duration(seconds: 10),
+  }) async {
+    if (processId <= 0) return false;
+    final table = await processTable(ttl: ttl);
+    if (table == null) return null;
+    for (final proc in table) {
+      if (proc.pid != processId) continue;
+      if (expectedNames == null) return true;
+      return expectedNames.any(
+        (name) => proc.name.contains(name.toLowerCase()),
+      );
+    }
+    return false;
+  }
+
+  /// Versão do app desktop (GUI) em execução, não a CLI de mesmo nome.
+  ///
+  /// `codex`/`claude` são também os nomes das CLIs (e do app-server que nós
+  /// mesmos iniciamos); só o caminho do executável distingue um do outro.
+  /// Sem caminho conhecido, a resposta é conservadora (`false`).
+  Future<bool> isDesktopRunning(Iterable<String> names) async {
+    final table = await processTable() ?? const <RunningProcess>[];
+    final candidates = table
+        .where((proc) => !_isOwn(proc.pid) && _nameMatches(proc.name, names))
+        .toList(growable: false);
+    if (candidates.isEmpty) return false;
+    final paths = await _resolvePaths(candidates);
+    for (final proc in candidates) {
+      final path = proc.path ?? paths[proc.pid];
+      if (path != null && looksLikeDesktopPath(path)) return true;
+    }
+    return false;
+  }
+
+  Future<Map<int, String?>> _resolvePaths(List<RunningProcess> procs) async {
+    final missing = [
+      for (final proc in procs)
+        if (proc.path == null && !_paths.containsKey(proc.pid)) proc.pid,
+    ];
+    if (missing.isNotEmpty) {
+      if (Platform.isWindows) {
+        final found = await _windowsPaths(missing);
+        for (final id in missing) {
+          _paths[id] = found[id];
+        }
+      } else {
+        for (final id in missing) {
+          try {
+            _paths[id] = Link('/proc/$id/exe').resolveSymbolicLinksSync();
+          } catch (_) {
+            _paths[id] = null;
+          }
+        }
+      }
+    }
+    return _paths;
+  }
+
+  Future<Map<int, String>> _windowsPaths(List<int> pids) async {
+    try {
+      final result = await process.run('powershell', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Get-Process -Id ${pids.join(',')} -ErrorAction SilentlyContinue | '
+            "ForEach-Object { '{0}|{1}' -f \$_.Id, \$_.Path }",
+      ], timeout: const Duration(seconds: 5));
+      final out = <int, String>{};
+      for (final line in result.stdout.split(RegExp(r'\r?\n'))) {
+        final bar = line.indexOf('|');
+        if (bar <= 0) continue;
+        final id = int.tryParse(line.substring(0, bar).trim());
+        final path = line.substring(bar + 1).trim();
+        if (id != null && path.isNotEmpty) out[id] = path;
+      }
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Caminho de app instalado (GUI), não de CLI instalada por npm/brew/etc.
+  static bool looksLikeDesktopPath(String path, {bool? macOS}) {
+    final lower = path.toLowerCase().replaceAll('\\', '/');
+    const cliMarkers = [
+      '/node_modules/',
+      '/.local/bin/',
+      '/.npm',
+      '/npm/',
+      '/homebrew/',
+      '/usr/local/bin/',
+      '/usr/bin/',
+      '/.cargo/',
+      '/.bun/',
+      '/.volta/',
+      '/.nvm/',
+      '/scoop/',
+      '/claude-code/',
+      '/.codex/',
+    ];
+    if (cliMarkers.any(lower.contains)) return false;
+    if (macOS ?? Platform.isMacOS) return lower.contains('.app/contents/');
+    return true;
   }
 
   /// Procura `Nome.app` em /Applications e ~/Applications.
@@ -115,12 +293,35 @@ class SystemDiscovery {
         name,
       ], timeout: const Duration(seconds: 5));
       if (!result.ok) return null;
-      for (final line in result.stdout.split(RegExp(r'\r?\n'))) {
-        final trimmed = line.trim();
-        if (trimmed.isNotEmpty) return trimmed;
+      final lines = result.stdout
+          .split(RegExp(r'\r?\n'))
+          .map((line) => line.trim())
+          .where((line) => line.isNotEmpty)
+          .toList(growable: false);
+      return pickExecutable(lines, windows: Platform.isWindows);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// No Windows, `where codex` lista também o script sh sem extensão que o npm
+  /// cria; ele não é executável lá. Prefere `.exe`/`.cmd`/`.bat`/`.com`.
+  static String? pickExecutable(List<String> lines, {required bool windows}) {
+    if (lines.isEmpty) return null;
+    if (!windows) return lines.first;
+    // Mantém a ordem do PATH: o primeiro executável de verdade vence.
+    for (final line in lines) {
+      final lower = line.toLowerCase();
+      if (const [
+        '.exe',
+        '.cmd',
+        '.bat',
+        '.com',
+      ].any((ext) => lower.endsWith(ext))) {
+        return line;
       }
-    } catch (_) {}
-    return null;
+    }
+    return lines.first;
   }
 
   Future<String?> firstBinary(Iterable<String> names) async {

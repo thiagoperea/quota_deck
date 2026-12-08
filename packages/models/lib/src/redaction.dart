@@ -8,8 +8,9 @@ final List<(RegExp, String)> _patterns = [
     RegExp(r'go-keyring-base64:[A-Za-z0-9+/=]+'),
     'go-keyring-base64:<redacted>',
   ),
+  // Token base64 padrão também tem `+`, `/` e `=`.
   (
-    RegExp(r'(Bearer\s+)[A-Za-z0-9._-]+', caseSensitive: false),
+    RegExp(r'(Bearer\s+)[A-Za-z0-9._~+/=-]+', caseSensitive: false),
     r'$1<redacted>',
   ),
   (
@@ -19,22 +20,13 @@ final List<(RegExp, String)> _patterns = [
     ),
     r'$1<redacted>',
   ),
-  // JSON com chave citada: {"access_token":"..."} / {"refreshToken":"..."}
-  (
-    RegExp(
-      r'("(?:access|refresh|id|session|api)[_-]?token"\s*:\s*")[^"]+(")',
-      caseSensitive: false,
-    ),
-    r'$1<redacted>$2',
-  ),
-  (
-    RegExp(
-      r'("(?:api[_-]?key|authorization|password|secret|cookie|credential)"\s*:\s*")[^"]+(")',
-      caseSensitive: false,
-    ),
-    r'$1<redacted>$2',
-  ),
 ];
+
+/// `"chave": "valor"` em JSON: a chave decide (via [isSensitiveKey]), não uma
+/// lista fixa de nomes. Cobre `token`, `access`/`refresh`, `csrfToken` etc.
+final RegExp _jsonStringPair = RegExp(
+  r'("([^"\\]{1,64})"\s*:\s*")((?:[^"\\]|\\.)*)(")',
+);
 
 String _apply(RegExp pattern, String replacement, String input) {
   return input.replaceAllMapped(pattern, (match) {
@@ -47,7 +39,12 @@ String _apply(RegExp pattern, String replacement, String input) {
 }
 
 String redact(String input) {
-  var out = input;
+  var out = input.replaceAllMapped(_jsonStringPair, (match) {
+    final key = match.group(2)!;
+    final value = match.group(3)!;
+    if (value.isEmpty || !isSensitiveKey(key)) return match.group(0)!;
+    return '${match.group(1)}<redacted>${match.group(4)}';
+  });
   for (final (pattern, replacement) in _patterns) {
     out = _apply(pattern, replacement, out);
   }
@@ -55,7 +52,11 @@ String redact(String input) {
 }
 
 bool isSensitiveKey(String key) {
-  final k = key.toLowerCase().replaceAll(RegExp(r'[-_]'), '');
+  final k = key.toLowerCase().replaceAll(RegExp(r'[-_\s]'), '');
+  // OpenCode guarda o OAuth como {"access": "...", "refresh": "..."}.
+  if (k == 'access' || k == 'refresh' || k == 'key' || k == 'csrf') {
+    return true;
+  }
   return k.contains('token') ||
       k.contains('secret') ||
       k.contains('password') ||

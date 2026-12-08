@@ -59,13 +59,30 @@ class AppPaths {
 
   String get maskedDataDir => maskPath(dataDir.path);
 
-  static String maskPath(String path, {Map<String, String>? env}) {
+  /// Troca o home por `~`. Só em fronteira de diretório (`/home/ana` não
+  /// mascara `/home/anabela`) e, no Windows, sem diferenciar maiúsculas
+  /// (`C:\Users\Ana` == `c:\users\ana`).
+  static String maskPath(
+    String path, {
+    Map<String, String>? env,
+    bool? windows,
+  }) {
     final e = env ?? Platform.environment;
-    final home = e['HOME'] ?? e['USERPROFILE'] ?? '';
-    if (home.isNotEmpty && path.startsWith(home)) {
-      return path.replaceFirst(home, '~');
+    var home = e['HOME'] ?? e['USERPROFILE'] ?? '';
+    while (home.length > 1 && (home.endsWith('/') || home.endsWith(r'\'))) {
+      home = home.substring(0, home.length - 1);
     }
-    return path;
+    if (home.isEmpty || path.length < home.length) return path;
+    final caseInsensitive = windows ?? Platform.isWindows;
+    final head = path.substring(0, home.length);
+    final same = caseInsensitive
+        ? head.toLowerCase() == home.toLowerCase()
+        : head == home;
+    if (!same) return path;
+    if (path.length == home.length) return '~';
+    final next = path[home.length];
+    if (next != '/' && next != r'\') return path;
+    return '~${path.substring(home.length)}';
   }
 
   static File openCodeDb({Map<String, String>? env}) {

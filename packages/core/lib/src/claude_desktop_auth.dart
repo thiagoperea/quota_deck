@@ -52,6 +52,7 @@ Future<ClaudeDesktopToken?> readClaudeDesktopToken(ProviderContext ctx) async {
     final clear = await decryptElectronSafeStorage(
       encoded,
       localStatePath: p.join(config.parent.path, 'Local State'),
+      process: ctx.process,
     );
     if (clear == null) return null;
 

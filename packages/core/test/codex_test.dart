@@ -126,7 +126,11 @@ void main() {
           stderr: '',
         ),
       },
-      sessions: {'codex app-server': session, 'codex.cmd app-server': session},
+      // O binário resolvido é que é iniciado; `.cmd` só via `cmd /c`.
+      sessions: {
+        r'cmd /c C:\tools\codex.cmd app-server': session,
+        '/usr/local/bin/codex app-server': session,
+      },
     );
     final ctx = ProviderContext(
       paths: AppPaths(temp),

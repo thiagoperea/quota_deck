@@ -1,3 +1,5 @@
+import 'dart:io' show HttpDate;
+
 import 'package:quota_deck_models/quota_deck_models.dart';
 
 enum QdeckErrorCode {
@@ -75,7 +77,14 @@ int? retryAfterSecondsFromHeaders(Map<String, String> headers) {
   final trimmed = raw.trim();
   final seconds = int.tryParse(trimmed);
   if (seconds != null) return seconds < 0 ? 0 : seconds;
-  final date = DateTime.tryParse(trimmed);
+  // HTTP-date (RFC 7231/1123: "Wed, 21 Oct 2026 07:28:00 GMT"); ISO como
+  // tolerância para servidores fora do padrão.
+  DateTime? date;
+  try {
+    date = HttpDate.parse(trimmed);
+  } catch (_) {
+    date = DateTime.tryParse(trimmed);
+  }
   if (date == null) return null;
   final diff = date.toUtc().difference(DateTime.now().toUtc()).inSeconds;
   return diff < 0 ? 0 : diff;

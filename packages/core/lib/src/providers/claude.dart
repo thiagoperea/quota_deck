@@ -78,7 +78,8 @@ class ClaudeProvider implements ProviderAdapter {
         break;
       }
     }
-    final running = await ctx.discovery.isRunning(const ['claude']);
+    // Só o app (GUI) conta; a CLI `claude` tem o mesmo nome de processo.
+    final running = await ctx.discovery.isDesktopRunning(const ['claude']);
     final usage = historyFile == null
         ? null
         : await _readDesktopUsage(historyFile);
@@ -119,6 +120,14 @@ class ClaudeProvider implements ProviderAdapter {
       message: 'Claude sem sessão legível.',
     );
 
+    // 429 em qualquer token OAuth encerra as tentativas na API: o Desktop
+    // usa o mesmo endpoint (quase sempre a mesma conta), e tentar de novo só
+    // dobraria as chamadas e apagaria o backoff no serviço.
+    QdeckException? rateLimited;
+    // Falha de transporte (timeout, sem rede) também não pode impedir os
+    // fallbacks; só é relançada se nada funcionar.
+    Exception? transportError;
+
     // 1. Sessão da CLI, quando existir e estiver válida.
     try {
       final creds = await _readCredentials(ctx);
@@ -148,34 +157,51 @@ class ClaudeProvider implements ProviderAdapter {
       }
     } on QdeckException catch (error) {
       firstError = error;
+      if (error.code == QdeckErrorCode.rateLimited) rateLimited = error;
+    } on Exception catch (error) {
+      transportError = error;
     }
 
     // 2. Sessão OAuth do Claude Desktop (GUI). Mesma API, token do app.
-    final desktopToken = await readClaudeDesktopToken(ctx);
-    if (desktopToken != null) {
-      try {
-        return await _fetchUsage(
-          ctx,
-          accessToken: desktopToken.accessToken,
-          accountLabel: 'Claude Desktop',
-          plan: desktopToken.subscriptionType,
-          surface: ProviderSurface.desktop,
-          source: _srcDesktopOauth,
-        );
-      } on QdeckException catch (error) {
-        firstError = error;
+    if (rateLimited == null) {
+      final desktopToken = await readClaudeDesktopToken(ctx);
+      if (desktopToken != null) {
+        try {
+          return await _fetchUsage(
+            ctx,
+            accessToken: desktopToken.accessToken,
+            accountLabel: 'Claude Desktop',
+            plan: desktopToken.subscriptionType,
+            surface: ProviderSurface.desktop,
+            source: _srcDesktopOauth,
+          );
+        } on QdeckException catch (error) {
+          firstError = error;
+          if (error.code == QdeckErrorCode.rateLimited) rateLimited = error;
+        } on Exception catch (error) {
+          transportError ??= error;
+        }
       }
     }
 
     // 3. Histórico local do Desktop: estimado, mas melhor que nada.
     final desktop = await _readDesktop(ctx);
-    if (desktop != null) return desktop;
+    if (desktop != null) {
+      // O erro de rate limit vai junto: o serviço aplica o backoff mesmo
+      // devolvendo o histórico.
+      if (rateLimited != null) {
+        return desktop.copyWith(errors: [rateLimited.toInfo()]);
+      }
+      return desktop;
+    }
+    if (rateLimited != null) throw rateLimited;
+    if (transportError != null) throw transportError;
 
     final installed =
         await _findCliBinary(ctx) != null ||
         (ctx.env['QDECK_CLAUDE_CREDS'] ?? '').isNotEmpty ||
         await ctx.discovery.hasAppBundle(const ['Claude']) ||
-        await ctx.discovery.isRunning(const ['claude']);
+        await ctx.discovery.isDesktopRunning(const ['claude']);
     throw QdeckException(
       code: installed ? firstError.code : QdeckErrorCode.notInstalled,
       provider: id,
@@ -208,7 +234,7 @@ class ClaudeProvider implements ProviderAdapter {
             'Accept': 'application/json',
           },
         )
-        .timeout(const Duration(seconds: 20));
+        .timeout(ctx.stepTimeout(StepTimeouts.http));
 
     if (response.statusCode == 401) {
       throw QdeckException(
@@ -578,7 +604,7 @@ class ClaudeProvider implements ProviderAdapter {
       '-s',
       'Claude Code-credentials',
       '-w',
-    ], timeout: const Duration(seconds: 10));
+    ], timeout: ctx.stepTimeout(const Duration(seconds: 5)));
 
     if (result.ok && result.stdout.trim().isNotEmpty) {
       final decoded = jsonDecode(result.stdout.trim());

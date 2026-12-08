@@ -47,7 +47,14 @@ class DefaultQuotaService implements QuotaService {
   final AppPaths paths;
   final SnapshotCache cache;
   final ConfigStore configStore;
-  final HistoryStore? historyStore;
+
+  /// Histórico ativo; `null` quando desligado (ou indisponível). Muda em
+  /// tempo de execução quando `historyEnabled` é alterado na configuração.
+  HistoryStore? historyStore;
+
+  /// Como abrir o histórico quando ele for (re)ligado em tempo de execução.
+  /// `null`: o serviço não abre um banco sozinho (ex.: testes).
+  final HistoryStore Function()? openHistory;
   final http.Client httpClient;
   final ProcessRunner processRunner;
   final Map<String, String> env;
@@ -66,7 +73,24 @@ class DefaultQuotaService implements QuotaService {
     required this.now,
     required this.log,
     required this.adapters,
-  });
+    this.openHistory,
+    this.providerBudget = StepTimeouts.providerBudget,
+    this.detectTimeout = StepTimeouts.detect,
+  }) {
+    if (historyStore != null) _lastPruneAt = now();
+  }
+
+  /// Orçamento total de uma leitura por provedor (todas as etapas e
+  /// fallbacks). O timeout externo é este valor mais uma folga.
+  final Duration providerBudget;
+
+  /// Teto do `detect()` de cada adapter.
+  final Duration detectTimeout;
+
+  /// Intervalo da poda periódica do histórico enquanto o serviço roda.
+  static const pruneInterval = Duration(hours: 24);
+
+  DateTime? _lastPruneAt;
 
   static Future<DefaultQuotaService> create({
     AppPaths? paths,
@@ -91,9 +115,10 @@ class DefaultQuotaService implements QuotaService {
     await cache.load();
 
     HistoryStore? history;
+    HistoryStore openHistory() => HistoryStore.open(resolvedPaths.historyDb);
     if (enableHistory && loadedConfig.historyEnabled) {
       try {
-        history = HistoryStore.open(resolvedPaths.historyDb);
+        history = openHistory();
         history.prune(retentionDays: loadedConfig.retentionDays);
       } catch (err) {
         history = null;
@@ -116,6 +141,7 @@ class DefaultQuotaService implements QuotaService {
         CodexProvider(),
         ClaudeProvider(),
       ],
+      openHistory: enableHistory ? openHistory : null,
     );
   }
 
@@ -150,11 +176,22 @@ class DefaultQuotaService implements QuotaService {
       _discovery.invalidate();
     }
     final ctx = _ctx;
+    final undetermined = <ProviderId>{};
     final results = await Future.wait(
       adapters.map((adapter) async {
         try {
-          return await adapter.detect(ctx);
+          // Uma sonda presa (Keychain, PowerShell, disco de rede) não pode
+          // segurar a detecção de todos os outros provedores.
+          return await adapter.detect(ctx).timeout(detectTimeout);
+        } on TimeoutException {
+          undetermined.add(adapter.id);
+          return DetectionResult(
+            provider: adapter.id,
+            detected: false,
+            reason: 'Detecção excedeu ${detectTimeout.inSeconds}s.',
+          );
         } catch (_) {
+          undetermined.add(adapter.id);
           return DetectionResult(
             provider: adapter.id,
             detected: false,
@@ -164,9 +201,17 @@ class DefaultQuotaService implements QuotaService {
       }),
     );
     _detections = results;
-    _detectionsAt = clock;
+    _undetermined = undetermined;
+    // Detecção incompleta não fica 5 min em cache.
+    _detectionsAt = undetermined.isEmpty
+        ? clock
+        : clock.subtract(const Duration(minutes: 4));
     return results;
   }
+
+  /// Provedores cuja detecção falhou/estourou: a leitura é tentada mesmo
+  /// assim, em vez de anunciar "não instalado" por causa de uma sonda lenta.
+  Set<ProviderId> _undetermined = const {};
 
   @override
   Future<SnapshotEnvelope> snapshot({
@@ -186,8 +231,11 @@ class DefaultQuotaService implements QuotaService {
 
     final detections = await _detectAll();
     final byProvider = {
-      for (final detection in detections) detection.provider: detection,
+      for (final detection in detections)
+        if (!_undetermined.contains(detection.provider))
+          detection.provider: detection,
     };
+    _syncHistory(config);
     final ctx = _ctx;
     final results = await Future.wait(
       selected.map(
@@ -203,11 +251,78 @@ class DefaultQuotaService implements QuotaService {
 
     await cache.save();
 
+    final themed = [
+      for (final result in results) _applyThresholds(result, config),
+    ];
     return SnapshotEnvelope(
       generatedAt: now(),
-      results: results,
-      errors: results.expand((r) => r.errors).toList(growable: false),
+      results: themed,
+      errors: themed.expand((r) => r.errors).toList(growable: false),
     );
+  }
+
+  /// Recalcula o status de cada janela com os limites do usuário
+  /// (`warningThreshold`/`criticalThreshold`); os provedores usam 80/95.
+  /// `limited` vindo do provedor (sinal explícito da API) é preservado.
+  static ProviderSnapshot _applyThresholds(
+    ProviderSnapshot snapshot,
+    AppConfig config,
+  ) {
+    if (snapshot.windows.isEmpty) return snapshot;
+    var changed = false;
+    final windows = [
+      for (final window in snapshot.windows)
+        () {
+          if (window.status == QuotaStatus.limited ||
+              window.status == QuotaStatus.unknown) {
+            return window;
+          }
+          final status = statusForUsed(
+            window.usedPercent,
+            warningThreshold: config.warningThreshold,
+            criticalThreshold: config.criticalThreshold,
+          );
+          if (status == window.status) return window;
+          changed = true;
+          return window.copyWith(status: status);
+        }(),
+    ];
+    return changed ? snapshot.copyWith(windows: windows) : snapshot;
+  }
+
+  /// Liga/desliga o histórico conforme a configuração atual e faz a poda
+  /// periódica (uma vez por [pruneInterval]) enquanto o serviço roda.
+  void _syncHistory(AppConfig config) {
+    if (!config.historyEnabled) {
+      final store = historyStore;
+      if (store != null) {
+        historyStore = null;
+        try {
+          store.close();
+        } catch (_) {}
+      }
+      return;
+    }
+    if (historyStore == null && openHistory != null) {
+      try {
+        historyStore = openHistory!();
+        _lastPruneAt = null;
+      } catch (e) {
+        log('Histórico indisponível (${e.runtimeType}).');
+        return;
+      }
+    }
+    final store = historyStore;
+    if (store == null) return;
+    final clock = now();
+    final last = _lastPruneAt;
+    if (last != null && clock.difference(last) < pruneInterval) return;
+    _lastPruneAt = clock;
+    try {
+      store.prune(retentionDays: config.retentionDays);
+    } catch (e) {
+      log('Poda do histórico falhou (${e.runtimeType}).');
+    }
   }
 
   Future<ProviderSnapshot> _readOne(
@@ -238,14 +353,17 @@ class DefaultQuotaService implements QuotaService {
     }
 
     final ProviderSnapshot snapshot;
+    // Orçamento compartilhado pelas etapas do provedor: cada uma usa
+    // min(teto próprio, restante), e o fallback ainda cabe no total.
+    final budget = ReadBudget(providerBudget);
     try {
-      snapshot = await adapter.read(ctx).timeout(const Duration(seconds: 12));
+      snapshot = await adapter
+          .read(ctx.withBudget(budget))
+          .timeout(providerBudget + const Duration(seconds: 2));
     } on QdeckException catch (e) {
       if (e.code == QdeckErrorCode.rateLimited) {
-        final seconds = _retryAfterSeconds(e) ?? 300;
-        if (seconds > 0) {
-          final until = now().add(Duration(seconds: seconds));
-          cache.setBackoff(adapter.id, until);
+        final until = _applyBackoff(adapter.id, e.details);
+        if (until != null) {
           return _fallbackOrError(
             adapter.id,
             QdeckException(
@@ -255,7 +373,7 @@ class DefaultQuotaService implements QuotaService {
               details: {
                 ...?e.details,
                 'retryAt': formatDate(until),
-                'retryAfterSeconds': seconds,
+                'retryAfterSeconds': until.difference(now()).inSeconds,
               },
             ),
           );
@@ -338,7 +456,17 @@ class DefaultQuotaService implements QuotaService {
     }
 
     cache.put(snapshot);
-    cache.clearBackoff(adapter.id);
+    // Leitura "boa" que ainda carrega um 429 (ex.: Claude caiu para o
+    // histórico local porque a API limitou): mantém o backoff em vez de
+    // limpá-lo, senão cada polling volta a bater na API.
+    final limited = snapshot.errors
+        .where((error) => error.code == QdeckErrorCode.rateLimited.wireName)
+        .firstOrNull;
+    if (limited != null) {
+      _applyBackoff(adapter.id, limited.details);
+    } else {
+      cache.clearBackoff(adapter.id);
+    }
     try {
       historyStore?.appendSnapshot(snapshot);
     } catch (e) {
@@ -418,8 +546,16 @@ class DefaultQuotaService implements QuotaService {
     QdeckErrorInfo info,
   ) => [...errors.where((error) => error.code != info.code), info];
 
-  static int? _retryAfterSeconds(QdeckException error) {
-    final details = error.details;
+  /// Registra o backoff a partir dos detalhes de um 429 (padrão 5 min).
+  DateTime? _applyBackoff(ProviderId id, Map<String, dynamic>? details) {
+    final seconds = _retryAfterSeconds(details) ?? 300;
+    if (seconds <= 0) return null;
+    final until = now().add(Duration(seconds: seconds));
+    cache.setBackoff(id, until);
+    return until;
+  }
+
+  static int? _retryAfterSeconds(Map<String, dynamic>? details) {
     if (details == null) return null;
     for (final key in const [
       'retryAfterSeconds',
@@ -503,7 +639,10 @@ class DefaultQuotaService implements QuotaService {
 
   @override
   Future<AppConfig> updateConfig(AppConfig config) async {
+    final previous = configStore.current;
     await configStore.save(config);
+    if (config.retentionDays != previous.retentionDays) _lastPruneAt = null;
+    _syncHistory(config);
     return config;
   }
 
@@ -522,7 +661,21 @@ class DefaultQuotaService implements QuotaService {
         burnRatePerHour: 0,
       );
     }
-    return store.summary(provider, windowId, window: window);
+    // Reset da janela (do último snapshot conhecido) limita o ETA.
+    DateTime? resetsAt;
+    final cached = cache.getStale(provider, maxAge: const Duration(days: 8));
+    if (cached != null) {
+      for (final candidate in cached.windows) {
+        if (candidate.id == windowId) resetsAt = candidate.resetsAt;
+      }
+    }
+    return store.summary(
+      provider,
+      windowId,
+      window: window,
+      resetsAt: resetsAt,
+      now: now(),
+    );
   }
 
   @override

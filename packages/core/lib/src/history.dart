@@ -7,6 +7,10 @@ import 'package:sqlite3/sqlite3.dart';
 class HistoryStore {
   final Database db;
 
+  /// Espera máxima por lock. As chamadas são síncronas (no isolate da UI no
+  /// app), então é curta: perder uma amostra é melhor que congelar a tela.
+  static const busyTimeoutMs = 1000;
+
   HistoryStore._(this.db) {
     _init();
   }
@@ -14,12 +18,9 @@ class HistoryStore {
   factory HistoryStore.open(File file) {
     file.parent.createSync(recursive: true);
     final db = sqlite3.open(file.path);
-    if (!Platform.isWindows) {
-      try {
-        Process.runSync('chmod', ['600', file.path]);
-      } catch (_) {}
-    }
-    return HistoryStore._(db);
+    final store = HistoryStore._(db);
+    _restrictPermissions(file);
+    return store;
   }
 
   factory HistoryStore.inMemory() {
@@ -27,9 +28,36 @@ class HistoryStore {
     return HistoryStore._(db);
   }
 
+  /// 0600 no banco e nos arquivos do WAL (`-wal`/`-shm`), que só existem
+  /// depois do `journal_mode = WAL`.
+  static void _restrictPermissions(File file) {
+    if (Platform.isWindows) return;
+    final targets = [
+      file.path,
+      for (final suffix in const ['-wal', '-shm'])
+        if (File('${file.path}$suffix').existsSync()) '${file.path}$suffix',
+    ];
+    try {
+      Process.runSync('chmod', ['600', ...targets]);
+    } catch (_) {}
+  }
+
+  /// Formato fixo (sempre com milissegundos) para que a ordenação textual de
+  /// `fetched_at` seja cronológica: `...:00Z` > `...:00.123Z` em texto.
+  static String timestamp(DateTime value) {
+    final utc = value.toUtc();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final ms = utc.millisecond.toString().padLeft(3, '0');
+    return '${utc.year.toString().padLeft(4, '0')}-${two(utc.month)}-'
+        '${two(utc.day)}T${two(utc.hour)}:${two(utc.minute)}:'
+        '${two(utc.second)}.${ms}Z';
+  }
+
   void _init() {
+    // busy_timeout antes do WAL: trocar o journal_mode precisa de lock e,
+    // sem timeout, falha na hora se outro processo (CLI/app) estiver usando.
+    db.execute('PRAGMA busy_timeout = $busyTimeoutMs;');
     db.execute('PRAGMA journal_mode = WAL;');
-    db.execute('PRAGMA busy_timeout = 4000;');
     db.execute('''
       CREATE TABLE IF NOT EXISTS snapshots (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -48,6 +76,26 @@ class HistoryStore {
       CREATE INDEX IF NOT EXISTS idx_snapshots_window_time
       ON snapshots(provider, window_id, fetched_at);
     ''');
+    _migrate();
+  }
+
+  void _migrate() {
+    final version = db.select('PRAGMA user_version;').first.values.first;
+    if (version is int && version >= 1) return;
+    // v1: normaliza `fetched_at` antigos ("...:00Z" / microssegundos) para o
+    // formato fixo com milissegundos.
+    try {
+      db.execute('''
+        UPDATE snapshots
+        SET fetched_at = strftime('%Y-%m-%dT%H:%M:%fZ', fetched_at)
+        WHERE fetched_at NOT GLOB
+          '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'
+          AND strftime('%Y-%m-%dT%H:%M:%fZ', fetched_at) IS NOT NULL;
+      ''');
+      db.execute('PRAGMA user_version = 1;');
+    } catch (_) {
+      // Sem migração (banco travado): as leituras continuam funcionando.
+    }
   }
 
   void appendSnapshot(
@@ -56,7 +104,9 @@ class HistoryStore {
     double minDelta = 1.0,
   }) {
     if (snapshot.stale) return;
-    db.execute('BEGIN;');
+    // IMMEDIATE pega o lock de escrita já no BEGIN: com BEGIN (deferred), o
+    // SELECT seguido de INSERT podia falhar com SQLITE_BUSY sem esperar.
+    db.execute('BEGIN IMMEDIATE;');
     try {
       for (final window in snapshot.windows) {
         final last = db.select(
@@ -87,7 +137,7 @@ class HistoryStore {
             snapshot.provider.wireName,
             window.id,
             window.usedPercent,
-            formatDate(snapshot.fetchedAt),
+            timestamp(snapshot.fetchedAt),
             snapshot.stale ? 1 : 0,
           ],
         );
@@ -114,7 +164,7 @@ class HistoryStore {
       WHERE provider = ? AND window_id = ? AND fetched_at >= ?
       ORDER BY fetched_at ASC
       ''',
-      [provider.wireName, windowId, formatDate(since)],
+      [provider.wireName, windowId, timestamp(since)],
     );
     return rows
         .map(
@@ -129,21 +179,32 @@ class HistoryStore {
         .toList(growable: false);
   }
 
+  /// [resetsAt]: quando a janela zera. ETA além do reset não é "vai acabar":
+  /// a quota renova antes, então o ETA é omitido.
   HistorySummary summary(
     ProviderId provider,
     String windowId, {
     Duration window = const Duration(hours: 6),
+    DateTime? resetsAt,
+    DateTime? now,
   }) {
     final samples = this.samples(provider, windowId, window: window);
     final burn = burnRatePerHour(samples);
     final lastUsed = samples.isEmpty ? 0.0 : samples.last.usedPercent;
-    final eta = burn <= 0.01 ? null : (100.0 - lastUsed) / burn;
+    var eta = burn <= 0.01 ? null : (100.0 - lastUsed) / burn;
+    if (eta != null && (!eta.isFinite || eta < 0)) eta = null;
+    if (eta != null && resetsAt != null) {
+      final clock = (now ?? DateTime.now()).toUtc();
+      final hoursToReset =
+          resetsAt.toUtc().difference(clock).inSeconds / 3600.0;
+      if (hoursToReset >= 0 && eta > hoursToReset) eta = null;
+    }
     return HistorySummary(
       provider: provider,
       windowId: windowId,
       samples: samples,
       burnRatePerHour: burn,
-      etaHours: eta != null && eta.isFinite && eta >= 0 ? eta : null,
+      etaHours: eta,
     );
   }
 
@@ -152,7 +213,7 @@ class HistoryStore {
       Duration(days: retentionDays),
     );
     db.execute('DELETE FROM snapshots WHERE fetched_at < ?', [
-      formatDate(cutoff),
+      timestamp(cutoff),
     ]);
   }
 
@@ -176,16 +237,19 @@ class HistoryStore {
   static double burnRatePerHour(List<HistorySample> samples) {
     final windowed = currentWindow(samples);
     if (windowed.length < 3) return 0;
-    final pts = windowed
-        .where((s) => !s.stale)
+    final fresh = windowed.where((s) => !s.stale).toList(growable: false);
+    if (fresh.length < 3) return 0;
+    // x centrado na primeira amostra: epoch em horas (~4.9e5) ao quadrado
+    // perdia precisão no `n*sxx - sx*sx` e zerava a inclinação.
+    final origin = fresh.first.fetchedAt.millisecondsSinceEpoch;
+    final pts = fresh
         .map(
           (s) => (
-            x: s.fetchedAt.millisecondsSinceEpoch / 3600000.0,
+            x: (s.fetchedAt.millisecondsSinceEpoch - origin) / 3600000.0,
             y: s.usedPercent,
           ),
         )
         .toList(growable: false);
-    if (pts.length < 3) return 0;
 
     final n = pts.length.toDouble();
     final sx = pts.fold<double>(0, (a, p) => a + p.x);
@@ -193,7 +257,7 @@ class HistoryStore {
     final sxx = pts.fold<double>(0, (a, p) => a + p.x * p.x);
     final sxy = pts.fold<double>(0, (a, p) => a + p.x * p.y);
     final denom = n * sxx - sx * sx;
-    if (denom.abs() < 1e-9) return 0;
+    if (denom.abs() < 1e-12) return 0;
     final slope = (n * sxy - sx * sy) / denom;
     if (slope.isNaN || slope.isInfinite) return 0;
     return math.max(0.0, slope).toDouble();

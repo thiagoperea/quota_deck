@@ -15,8 +15,6 @@ class CodexProvider implements ProviderAdapter {
   @override
   ProviderId get id => ProviderId.codex;
 
-  String get _executable => Platform.isWindows ? 'codex.cmd' : 'codex';
-
   @override
   Future<DetectionResult> detect(ProviderContext ctx) async {
     final auth = AppPaths.codexAuth(env: ctx.env);
@@ -25,7 +23,9 @@ class CodexProvider implements ProviderAdapter {
       'codex',
       'codex.cmd',
     ]);
-    final running = await ctx.discovery.isRunning(const ['codex']);
+    // Só o app (GUI) conta como Desktop: a CLI e o nosso próprio app-server
+    // também se chamam `codex`.
+    final running = await ctx.discovery.isDesktopRunning(const ['codex']);
     final desktopDir = _desktopDir(ctx);
     final appBundle = await ctx.discovery.hasAppBundle(const [
       'Codex',
@@ -87,7 +87,7 @@ class CodexProvider implements ProviderAdapter {
       'Codex',
       'OpenAI Codex',
     ]);
-    if (bundle || await ctx.discovery.isRunning(const ['codex'])) {
+    if (bundle || await ctx.discovery.isDesktopRunning(const ['codex'])) {
       return ProviderSurface.desktop;
     }
     return ProviderSurface.cli;
@@ -95,9 +95,10 @@ class CodexProvider implements ProviderAdapter {
 
   @override
   Future<ProviderSnapshot> read(ProviderContext ctx) async {
-    if (await _binaryAvailable(ctx)) {
+    final binary = await _binaryPath(ctx);
+    if (binary != null) {
       try {
-        return await _readAppServer(ctx);
+        return await _readAppServer(ctx, binary);
       } on QdeckException catch (e) {
         ctx.log(
           'Codex app-server indisponível (${e.code.wireName}); usando fallback.',
@@ -162,7 +163,25 @@ class CodexProvider implements ProviderAdapter {
   }
 
   Future<bool> _binaryAvailable(ProviderContext ctx) async =>
-      await ctx.discovery.firstBinary(const ['codex', 'codex.cmd']) != null;
+      await _binaryPath(ctx) != null;
+
+  Future<String?> _binaryPath(ProviderContext ctx) =>
+      ctx.discovery.firstBinary(const ['codex', 'codex.cmd']);
+
+  /// Comando para iniciar o binário resolvido. No Windows, `.cmd`/`.bat` só
+  /// rodam via `cmd /c`; `.exe` (ou caminho sem extensão em Unix) roda direto.
+  static (String, List<String>) launchCommand(
+    String binary,
+    List<String> args, {
+    bool? windows,
+  }) {
+    final lower = binary.toLowerCase();
+    if ((windows ?? Platform.isWindows) &&
+        (lower.endsWith('.cmd') || lower.endsWith('.bat'))) {
+      return ('cmd', ['/c', binary, ...args]);
+    }
+    return (binary, args);
+  }
 
   Future<_AuthRead> _readAuth(ProviderContext ctx) async {
     final file = AppPaths.codexAuth(env: ctx.env);
@@ -244,7 +263,7 @@ class CodexProvider implements ProviderAdapter {
           Uri.parse('https://chatgpt.com/backend-api/wham/usage'),
           headers: headers,
         )
-        .timeout(const Duration(seconds: 20));
+        .timeout(ctx.stepTimeout(StepTimeouts.http));
 
     if (response.statusCode == 401) {
       throw QdeckException(
@@ -287,6 +306,8 @@ class CodexProvider implements ProviderAdapter {
     }
 
     final windows = <QuotaWindow>[];
+    final limitReached =
+        rateLimit['limit_reached'] == true || rateLimit['allowed'] == false;
     for (final key in const ['primary_window', 'secondary_window']) {
       final item = rateLimit[key];
       if (item is! Map) continue;
@@ -312,14 +333,7 @@ class CodexProvider implements ProviderAdapter {
           usedPercent: used,
           remainingPercent: clampPercent(100 - used),
           resetsAt: parseDate(item['reset_at']),
-          status: statusForUsed(
-            used,
-            explicit:
-                rateLimit['limit_reached'] == true ||
-                    rateLimit['allowed'] == false
-                ? 'limited'
-                : null,
-          ),
+          status: statusForUsed(used),
           source: SourceKind.api,
         ),
       );
@@ -329,6 +343,12 @@ class CodexProvider implements ProviderAdapter {
         code: QdeckErrorCode.schemaChanged,
         provider: id,
         message: 'Codex respondeu sem janelas de rate limit.',
+      );
+    }
+    if (limitReached) {
+      markLimitedWindow(
+        windows,
+        reachedType: decoded['rate_limit_reached_type']?.toString(),
       );
     }
 
@@ -368,8 +388,12 @@ class CodexProvider implements ProviderAdapter {
     );
   }
 
-  Future<ProviderSnapshot> _readAppServer(ProviderContext ctx) async {
-    final session = await ctx.process.start(_executable, ['app-server']);
+  Future<ProviderSnapshot> _readAppServer(
+    ProviderContext ctx,
+    String binary,
+  ) async {
+    final (executable, args) = launchCommand(binary, const ['app-server']);
+    final session = await ctx.process.start(executable, args);
     try {
       final completer = Completer<Map<String, dynamic>>();
       late StreamSubscription<String> sub;
@@ -401,13 +425,14 @@ class CodexProvider implements ProviderAdapter {
       );
 
       Map<String, dynamic> response;
+      final wait = ctx.stepTimeout(StepTimeouts.appServer);
       try {
-        response = await completer.future.timeout(const Duration(seconds: 5));
+        response = await completer.future.timeout(wait);
       } on TimeoutException {
         throw QdeckException(
           code: QdeckErrorCode.network,
           provider: id,
-          message: 'Codex app-server não respondeu em 5s.',
+          message: 'Codex app-server não respondeu em ${wait.inSeconds}s.',
         );
       } finally {
         await sub.cancel();
@@ -444,11 +469,14 @@ class CodexProvider implements ProviderAdapter {
         if (usedRaw == null) continue;
         final used = clampPercent(usedRaw);
         final mins = asIntOrNull(item['windowDurationMins']) ?? 0;
-        final seconds = mins * 60;
+        final seconds = mins > 0 ? mins * 60 : 0;
+        // Sem duração conhecida: id/rótulo pela chave (igual ao wham), em vez
+        // de "primary-0d"/"Janela de 0d".
+        final duration = seconds > 0 ? durationLabel(seconds) : null;
         final windowId = switch (mins) {
           300 => 'primary-5h',
           10080 => 'secondary-7d',
-          _ => '$key-${durationLabel(seconds)}',
+          _ => duration == null ? key : '$key-$duration',
         };
         windows.add(
           QuotaWindow(
@@ -456,18 +484,17 @@ class CodexProvider implements ProviderAdapter {
             label: switch (mins) {
               300 => '5 horas',
               10080 => 'Semanal (7d)',
-              _ => 'Janela de ${durationLabel(seconds)}',
+              _ =>
+                duration == null ? labelForWindow(key) : 'Janela de $duration',
             },
-            kind: kindForWindow(windowId, durationSeconds: seconds),
+            kind: kindForWindow(
+              windowId,
+              durationSeconds: seconds > 0 ? seconds : null,
+            ),
             usedPercent: used,
             remainingPercent: clampPercent(100 - used),
             resetsAt: parseDate(item['resetsAt']),
-            status: statusForUsed(
-              used,
-              explicit: rateLimits['rateLimitReachedType'] == null
-                  ? null
-                  : 'limited',
-            ),
+            status: statusForUsed(used),
             source: SourceKind.appServer,
           ),
         );
@@ -478,6 +505,10 @@ class CodexProvider implements ProviderAdapter {
           provider: id,
           message: 'Codex app-server sem janelas.',
         );
+      }
+      final reachedType = rateLimits['rateLimitReachedType'];
+      if (reachedType != null) {
+        markLimitedWindow(windows, reachedType: reachedType.toString());
       }
 
       final resetCredits = result['rateLimitResetCredits'];
@@ -509,6 +540,43 @@ class CodexProvider implements ProviderAdapter {
       await session.close();
     }
   }
+}
+
+/// Aplica "limite atingido" (sinal global da API) só à janela certa.
+///
+/// Antes toda janela virava `limited` — a semanal a 40% aparecia esgotada
+/// porque a de 5h bateu 100%. Ordem: janela cujo id casa com o
+/// [reachedType] (`primary`/`secondary`/`5h`/`7d`); senão as que já estão em
+/// 100% (o `statusForUsed` já as marca); senão só a mais usada.
+void markLimitedWindow(List<QuotaWindow> windows, {String? reachedType}) {
+  if (windows.isEmpty) return;
+  final type = (reachedType ?? '').toLowerCase();
+  if (type.isNotEmpty) {
+    final hints = <String>[
+      if (type.contains('primary')) 'primary',
+      if (type.contains('secondary')) 'secondary',
+      if (type.contains('5h') || type.contains('five')) '5h',
+      if (type.contains('7d') ||
+          type.contains('week') ||
+          type.contains('seven'))
+        '7d',
+    ];
+    var matched = false;
+    for (var i = 0; i < windows.length; i++) {
+      final id = windows[i].id.toLowerCase();
+      if (hints.any(id.contains)) {
+        windows[i] = windows[i].copyWith(status: QuotaStatus.limited);
+        matched = true;
+      }
+    }
+    if (matched) return;
+  }
+  if (windows.any((w) => w.usedPercent >= 100)) return;
+  var worst = 0;
+  for (var i = 1; i < windows.length; i++) {
+    if (windows[i].usedPercent > windows[worst].usedPercent) worst = i;
+  }
+  windows[worst] = windows[worst].copyWith(status: QuotaStatus.limited);
 }
 
 double? _doubleOrNull(dynamic value) {

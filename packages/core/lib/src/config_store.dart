@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:quota_deck_models/quota_deck_models.dart';
 
+import 'cache.dart' show uniqueTempFile;
+
 class ConfigStore {
   final File file;
   AppConfig? _config;
@@ -16,23 +18,27 @@ class ConfigStore {
   Future<AppConfig> load({bool force = false}) async {
     if (_config != null && !force) return _config!;
     if (!await file.exists()) {
-      _config = AppConfig.defaults();
+      // Principal ausente (ex.: queda entre o delete e o rename do save):
+      // o .bak ainda tem a última configuração boa.
+      _config = await _loadBackup() ?? AppConfig.defaults();
       return _config!;
     }
     try {
       _config = _decode(await file.readAsString());
     } catch (_) {
       // Arquivo principal corrompido: tenta o backup antes de cair no default.
-      try {
-        if (await _backup.exists()) {
-          _config = _decode(await _backup.readAsString());
-        }
-      } catch (_) {
-        _config = null;
-      }
-      _config ??= AppConfig.defaults();
+      _config = await _loadBackup() ?? AppConfig.defaults();
     }
     return _config!;
+  }
+
+  Future<AppConfig?> _loadBackup() async {
+    try {
+      if (await _backup.exists()) {
+        return _decode(await _backup.readAsString());
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<bool> _isReadable(File target) async {
@@ -60,7 +66,8 @@ class ConfigStore {
   /// propagam para a UI em vez de serem engolidas.
   Future<AppConfig> save(AppConfig config) async {
     await file.parent.create(recursive: true);
-    final tmp = File('${file.path}.tmp');
+    // Nome único por processo: app e CLI salvando juntos não colidem.
+    final tmp = uniqueTempFile(file);
     await tmp.writeAsString(
       const JsonEncoder.withIndent('  ').convert(config.toJson()),
       flush: true,

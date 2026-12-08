@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:ffi/ffi.dart';
 
+import 'process_runner.dart';
+
 /// Descriptografa blobs do Electron `safeStorage` no Windows e no macOS.
 ///
 /// Windows: `"v10" || nonce(12) || ciphertext || tag(16)`, chave AES-256
@@ -19,6 +21,7 @@ import 'package:ffi/ffi.dart';
 Future<Uint8List?> decryptElectronSafeStorage(
   String encoded, {
   required String localStatePath,
+  ProcessRunner process = const DartProcessRunner(),
 }) async {
   if (encoded.isEmpty) return null;
   try {
@@ -33,7 +36,7 @@ Future<Uint8List?> decryptElectronSafeStorage(
       return await _decryptWindows(raw, localStatePath);
     }
     if (Platform.isMacOS) {
-      return await _decryptMac(raw);
+      return await decryptMacSafeStorageBlob(raw, process);
     }
     _debug('plataforma sem suporte a safeStorage');
     return null;
@@ -191,13 +194,41 @@ Uint8List? _dpapiUnprotect(Uint8List data) {
 // macOS (Keychain + AES-128-CBC)
 // ---------------------------------------------------------------------------
 
-Future<Uint8List?> _decryptMac(Uint8List raw) async {
-  // Formato do OSCrypt no macOS: "v10" + ciphertext (sem nonce/tag).
-  final cipherText = raw.sublist(3);
-  final password = await _macSafeStoragePassword();
+/// Teto do `security find-generic-password`: um prompt do Keychain esperando
+/// o usuário não pode segurar a leitura inteira.
+const macKeychainTimeout = Duration(seconds: 5);
+
+/// Chave derivada (ou a falha) fica em memória pelo resto do processo: cada
+/// consulta ao Keychain pode abrir um prompt e custa um processo.
+Future<List<int>?>? _macKeyCache;
+
+/// Esquece a chave/falha em cache. Só para testes.
+void resetMacSafeStorageCacheForTesting() => _macKeyCache = null;
+
+/// Chave AES do `safeStorage` no macOS, via Keychain (uma vez por processo).
+Future<List<int>?> macSafeStorageKey(ProcessRunner process) =>
+    _macKeyCache ??= _loadMacKey(process);
+
+Future<List<int>?> _loadMacKey(ProcessRunner process) async {
+  final password = await _macSafeStoragePassword(process);
   if (password == null) return null;
   try {
-    final keyBytes = await _macDeriveKey(password);
+    return await _macDeriveKey(password);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Decifra um blob `v10` do macOS. Exposto para teste com [ProcessRunner] falso.
+Future<Uint8List?> decryptMacSafeStorageBlob(
+  Uint8List raw,
+  ProcessRunner process,
+) async {
+  // Formato do OSCrypt no macOS: "v10" + ciphertext (sem nonce/tag).
+  final cipherText = raw.sublist(3);
+  final keyBytes = await macSafeStorageKey(process);
+  if (keyBytes == null) return null;
+  try {
     final clear = await AesCbc.with128bits(macAlgorithm: MacAlgorithm.empty)
         .decrypt(
           SecretBox(
@@ -213,24 +244,27 @@ Future<Uint8List?> _decryptMac(Uint8List raw) async {
   }
 }
 
-Future<String?> _macSafeStoragePassword() async {
+Future<String?> _macSafeStoragePassword(ProcessRunner process) async {
   for (final service in const [
     'Claude Safe Storage',
     'Claude Code Safe Storage',
   ]) {
     try {
-      final result = await Process.run('security', [
+      final result = await process.run('security', [
         'find-generic-password',
         '-s',
         service,
         '-w',
-      ]);
-      if (result.exitCode == 0) {
-        final value = result.stdout.toString().trim();
+      ], timeout: macKeychainTimeout);
+      if (result.ok) {
+        final value = result.stdout.trim();
         if (value.isNotEmpty) return value;
       }
-    } catch (_) {}
+    } catch (_) {
+      // Timeout/processo ausente: tenta o próximo serviço.
+    }
   }
+  _debug('Keychain sem item de safeStorage (ou acesso negado)');
   return null;
 }
 
