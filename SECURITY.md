@@ -38,6 +38,12 @@ Prazo alvo: confirmação em 48h; correção ou mitigação em 7 dias para crít
 ## Releases
 
 - macOS: hardened runtime + notarização quando distribuído fora da máquina do autor.
-- Windows: Authenticode quando distribuído.
-- Linux: pacotes assinados quando possível.
-- SBOM e checksums publicados.
+- Windows: assinatura Authenticode **ainda não é feita** (planejado). O
+  SmartScreen pode avisar ao executar o instalador.
+- Linux: pacotes assinados quando possível (ainda não).
+- Checksums: cada release publica `SHA256SUMS` com os hashes de todos os
+  assets (zip e instalador do Windows, tar.gz do Linux). Confira com
+  `sha256sum -c SHA256SUMS`. Isso detecta corrupção e troca acidental de
+  arquivo, mas **não** substitui assinatura: quem controla o release controla
+  também o `SHA256SUMS`.
+- SBOM: **ainda não é gerado** (planejado).

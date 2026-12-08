@@ -38,7 +38,7 @@ jobs:
     steps:
       - name: Triagem (cancelado sem executar steps = infra)
         id: triage
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -105,7 +105,7 @@ jobs:
 
       - name: Reexecutar jobs que falharam
         if: steps.triage.outputs.retry == 'true'
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
           RUN_ID: ${{ github.event.workflow_run.id }}
         with:

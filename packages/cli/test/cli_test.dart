@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -32,6 +33,7 @@ class FakeQuotaService implements QuotaService {
   int doctorCalls = 0;
   int historyCalls = 0;
   bool disposed = false;
+  bool emptyHistory = false;
 
   Set<ProviderId>? lastProviders;
   bool? lastNoCache;
@@ -107,20 +109,22 @@ class FakeQuotaService implements QuotaService {
     return HistorySummary(
       provider: provider,
       windowId: windowId,
-      samples: [
-        HistorySample(
-          provider: provider,
-          windowId: windowId,
-          usedPercent: 10,
-          fetchedAt: DateTime.utc(2026, 11, 8, 13),
-        ),
-        HistorySample(
-          provider: provider,
-          windowId: windowId,
-          usedPercent: 20,
-          fetchedAt: DateTime.utc(2026, 11, 8, 14),
-        ),
-      ],
+      samples: emptyHistory
+          ? const []
+          : [
+              HistorySample(
+                provider: provider,
+                windowId: windowId,
+                usedPercent: 10,
+                fetchedAt: DateTime.utc(2026, 11, 8, 13),
+              ),
+              HistorySample(
+                provider: provider,
+                windowId: windowId,
+                usedPercent: 20,
+                fetchedAt: DateTime.utc(2026, 11, 8, 14),
+              ),
+            ],
       burnRatePerHour: 10,
       etaHours: 8,
     );
@@ -247,6 +251,60 @@ void main() {
     expect(out.toString(), contains('--no-cache'));
   });
 
+  test(
+    'statusline sai 0 mesmo com falha total/parcial; --strict mantém códigos',
+    () async {
+      service.envelope = errorEnvelope('AUTH_MISSING');
+      expect(await cli().run(['statusline']), QdeckExitCode.ok);
+      expect(out.toString(), contains('CX !'));
+
+      expect(await cli().run(['statusline', '--strict']), QdeckExitCode.auth);
+
+      service.envelope = errorEnvelope('NETWORK', withSuccess: true);
+      expect(await cli().run(['statusline']), QdeckExitCode.ok);
+      expect(
+        await cli().run(['statusline', '--strict']),
+        QdeckExitCode.partial,
+      );
+    },
+  );
+
+  test('statusline sai 0 quando o serviço lança, e --strict propaga', () async {
+    service.throwOnSnapshotCall = 1;
+    expect(await cli().run(['statusline']), QdeckExitCode.ok);
+    expect(out.toString(), contains('qdeck !'));
+    expect(service.disposed, isTrue);
+
+    out.clear();
+    expect(await cli().run(['statusline', '--strict']), QdeckExitCode.network);
+  });
+
+  test('statusline honra --provider, --no-cache e --ttl', () async {
+    final code = await cli().run([
+      'statusline',
+      '--provider',
+      'opencode,codex',
+      '--no-cache',
+      '--ttl',
+      '30',
+    ]);
+    expect(code, QdeckExitCode.ok);
+    expect(service.lastProviders, {ProviderId.opencode, ProviderId.codex});
+    expect(service.lastNoCache, isTrue);
+    expect(factory.lastTtl, 30);
+
+    await cli().run(['statusline']);
+    expect(service.lastNoCache, isFalse);
+    expect(factory.lastTtl, isNull);
+
+    err.clear();
+    expect(await cli().run(['statusline', '--ttl', 'x']), QdeckExitCode.usage);
+    expect(
+      await cli().run(['statusline', '--provider', 'nope']),
+      QdeckExitCode.usage,
+    );
+  });
+
   test('statusline imprime linha compacta', () async {
     final code = await cli().run(['statusline']);
     expect(code, isNot(QdeckExitCode.usage));
@@ -312,8 +370,64 @@ void main() {
     expect(out.toString(), contains('\x1b['));
 
     out.clear();
-    await cli(terminal: true, env: const {'NO_COLOR': ''}).run(['show']);
+    await cli(terminal: true, env: const {'NO_COLOR': '1'}).run(['show']);
     expect(out.toString(), isNot(contains('\x1b[')));
+  });
+
+  test('NO_COLOR vazio é ignorado (no-color.org)', () async {
+    await cli(terminal: true, env: const {'NO_COLOR': ''}).run(['show']);
+    expect(out.toString(), contains('\x1b['));
+  });
+
+  test('history respeita NO_COLOR e --no-color', () async {
+    const args = ['history', '--provider', 'opencode', '--window', 'w'];
+    await cli(terminal: true).run(args);
+    expect(out.toString(), contains('\x1b['));
+
+    out.clear();
+    await cli(terminal: true, env: const {'NO_COLOR': '1'}).run(args);
+    expect(out.toString(), isNot(contains('\x1b[')));
+
+    out.clear();
+    expect(await cli(terminal: true).run([...args, '--no-color']), 0);
+    expect(out.toString(), isNot(contains('\x1b[')));
+  });
+
+  test(
+    'history sem amostras no período sai com noData e avisa em stderr',
+    () async {
+      service.emptyHistory = true;
+      final code = await cli().run([
+        'history',
+        '--provider',
+        'opencode',
+        '--window',
+        'inexistente',
+      ]);
+      expect(code, QdeckExitCode.noData);
+      expect(err.toString(), contains('inexistente'));
+      expect(out.toString(), contains('Sem amostras'));
+    },
+  );
+
+  test('watch encerra em SIGINT/SIGTERM e descarta o serviço', () async {
+    final stop = StreamController<void>();
+    final watcher = QdeckCli(
+      out: out,
+      err: err,
+      env: const {},
+      stdoutHasTerminal: false,
+      serviceFactory: factory.call,
+      stopSignal: stop.stream,
+    );
+    final future = watcher.run(['watch', '--interval', '60']);
+    while (service.snapshotCalls < 1) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    stop.add(null);
+    expect(await future.timeout(const Duration(seconds: 5)), QdeckExitCode.ok);
+    expect(service.disposed, isTrue);
+    await stop.close();
   });
 
   test(
@@ -428,7 +542,7 @@ void main() {
     expect(out.toString(), contains('Atualização: 60s'));
   });
 
-  test('doctor retorna 0 com checks ok e 5 com fail', () async {
+  test('doctor retorna 0 com checks ok e 6 com fail', () async {
     var code = await cli().run(['doctor']);
     expect(code, QdeckExitCode.ok);
     expect(out.toString(), contains('Banco do OpenCode'));
@@ -444,7 +558,8 @@ void main() {
     ];
     out.clear();
     code = await cli().run(['doctor']);
-    expect(code, QdeckExitCode.partial);
+    expect(code, QdeckExitCode.doctorFailed);
+    expect(QdeckExitCode.doctorFailed, isNot(QdeckExitCode.partial));
   });
 
   test('doctor --json serializa checks e respeita desabilitados', () async {

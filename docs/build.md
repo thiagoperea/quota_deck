@@ -4,10 +4,11 @@
 
 | Ferramenta | Uso |
 |---|---|
-| Flutter 3.47+ / Dart 3.13+ | app, core e CLI |
+| Flutter 3.47.x / Dart 3.13+ | app, core e CLI (o CI fixa 3.47.9) |
 | Xcode 27+ | build macOS (macOS 26.6+, Apple Silicon) |
 | Visual Studio Desktop C++ | build Windows |
 | GTK 3, X11, Xi, libnotify, CMake, Ninja, Clang | build Linux |
+| Inno Setup 6.3+ | instalador Windows (o CI usa 6.7.1) |
 | Node/npm | não é usado |
 
 > O CI fixa **Flutter 3.47.9** (`FLUTTER_VERSION` em `.github/workflows/ci.yml`).
@@ -30,6 +31,20 @@ dart tool/tasks.dart setup
 
 `tool/tasks.dart` funciona no Windows, macOS e Linux; os alvos do `Makefile` apenas delegam para ele (`make setup`, `make analyze`, `make test`, `make build-windows`, `make installer`).
 
+`tool/tasks.dart` resolve a raiz do repositório a partir do próprio script,
+então pode ser chamado de qualquer diretório (`dart /caminho/tool/tasks.dart test`).
+
+Outras tarefas de versão:
+
+```bash
+dart tool/tasks.dart bump 0.7.3          # app, pacotes, constantes e esqueleto dos CHANGELOG.md dos pacotes
+dart tool/tasks.dart check-release v0.7.3 # versões, CHANGELOGs e tag coerentes
+```
+
+O CI roda o mesmo `tool/release_check.dart` no job `verify` (antes de testes e
+builds); em tag, confere também tag x versão. A tarefa `bump` ainda deixa para
+você a entrada do `CHANGELOG.md` da raiz.
+
 Tarefa desconhecida retorna **exit 64** (antes saía 0). `setup` avisa quando falta
 pré-requisito de build (Xcode/CocoaPods no macOS, cmake/ninja/pkg-config no Linux)
 sem falhar.
@@ -47,10 +62,11 @@ outros projetos da máquina.
 
 ## Windows (instalador)
 
-O CI gera `quota_deck-<versão>-setup.exe` (Inno Setup) junto do zip portátil:
+O CI gera `quota_deck-<versão>-setup.exe` (Inno Setup) junto do zip portátil
+`quota_deck-<versão>-windows.zip`:
 
 ```powershell
-# build local do instalador (requer Inno Setup 6 no PATH)
+# build local do instalador (requer Inno Setup 6.3+ no PATH)
 cd app; flutter build windows --release
 cd ..
 dart tool/tasks.dart installer
@@ -86,7 +102,10 @@ Saídas:
 - Windows: `build/windows/x64/runner/Release/`
 - Linux: `build/linux/x64/release/bundle/`
 
-O CI em `.github/workflows/ci.yml` gera os três artifacts.
+O CI em `.github/workflows/ci.yml` gera os três artifacts. Em tag `v*`, o job
+`release` publica só Windows (zip e instalador) e Linux, junto de um
+`SHA256SUMS`; o macOS não entra (sem notarização) e uma falha de `build-macos`
+não bloqueia a publicação.
 
 ### Auto-retry de infraestrutura
 
@@ -120,16 +139,31 @@ Comandos:
 
 ```text
 qdeck show [--provider id] [--json] [--no-cache] [--ttl s] [--no-color]
+           [--include-disabled]
 qdeck json
-qdeck doctor
-qdeck history --provider id --window id [--hours 24]
+qdeck doctor [--json] [--no-color]
+qdeck history --provider id --window id [--hours 24] [--no-color]
 qdeck settings [--json]
-qdeck watch [--provider id] [--interval 60] [--no-color]
-qdeck statusline
+qdeck watch [--provider id] [--interval 60] [--no-color] [--no-clear]
+qdeck statusline [--provider id] [--no-cache] [--ttl s] [--strict]
 qdeck version
 ```
 
-Exit codes: `0` ok, `2` auth, `3` rede, `4` rate limit, `5` parcial/erro.
+Opções globais (antes ou depois do comando): `--data-dir <dir>` e `--verbose`.
+O diretório de dados também vem de `QDECK_DATA_DIR` (a flag tem prioridade).
+
+- `--include-disabled`: consulta provedores desligados nas configurações
+  (sem a flag, pedir um provedor desligado avisa em stderr e sai com `5`).
+- `--no-clear` (`watch`): não limpa a tela entre atualizações. Em pipe a tela
+  já não é limpa. `watch` encerra limpo com Ctrl+C/SIGTERM.
+- `NO_COLOR` não vazia desliga as cores (no-color.org); `NO_COLOR=` vazia é
+  ignorada.
+- `statusline` sai `0` mesmo com falha parcial ou total (para não quebrar o
+  prompt/editor que o chama); `--strict` devolve os exit codes abaixo.
+
+Exit codes: `0` ok, `2` auth, `3` rede, `4` rate limit, `5` parcial/erro,
+`6` `doctor` com check reprovado, `7` `history` sem amostras para a janela,
+`64` uso incorreto (opção/comando/valor inválido).
 
 ## Testes
 

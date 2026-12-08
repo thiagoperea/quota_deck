@@ -7,6 +7,14 @@ class QdeckExitCode {
   static const int network = 3;
   static const int rateLimited = 4;
   static const int partial = 5;
+
+  /// `doctor` encontrou pelo menos um check com falha (diferente de dados
+  /// parciais, que é [partial]).
+  static const int doctorFailed = 6;
+
+  /// O comando rodou, mas não há dado para o filtro pedido (ex.: `history`
+  /// com `--window` que não existe no período).
+  static const int noData = 7;
   static const int usage = 64;
 }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -25,6 +26,10 @@ class QdeckCli {
   final ServiceFactory? serviceFactory;
   final String version;
 
+  /// Sinal extra que encerra o `watch` (SIGINT/SIGTERM reais sempre são
+  /// escutados; isto existe para testes).
+  final Stream<void>? stopSignal;
+
   QdeckCli({
     StringSink? out,
     StringSink? err,
@@ -32,6 +37,7 @@ class QdeckCli {
     bool? stdoutHasTerminal,
     this.serviceFactory,
     this.version = cliVersion,
+    this.stopSignal,
   }) : out = out ?? stdout,
        err = err ?? stderr,
        env = env ?? Platform.environment,
@@ -201,7 +207,7 @@ class QdeckCli {
             ),
           );
         }
-        return failures ? QdeckExitCode.partial : QdeckExitCode.ok;
+        return failures ? QdeckExitCode.doctorFailed : QdeckExitCode.ok;
       },
     );
   }
@@ -240,7 +246,20 @@ class QdeckCli {
           windowId: windowRaw.trim(),
           window: Duration(hours: hours),
         );
-        out.writeln(formatHistory(summary, color: _useColor()));
+        out.writeln(
+          formatHistory(
+            summary,
+            color: _useColor(noColor: command['no-color'] == true),
+          ),
+        );
+        if (summary.samples.isEmpty) {
+          err.writeln(
+            'Nenhuma amostra de ${provider.displayName} / '
+            '${windowRaw.trim()} nas últimas ${hours}h. Confira o id da '
+            'janela (qdeck show --json) e se o histórico está habilitado.',
+          );
+          return QdeckExitCode.noData;
+        }
         return QdeckExitCode.ok;
       },
     );
@@ -283,21 +302,60 @@ class QdeckCli {
         _paths(root),
         verbose: _globalFlag(root, 'verbose'),
         body: (service) async {
-          var first = true;
-          while (true) {
-            final envelope = await service.snapshot(
-              providers: providers,
-              noCache: true,
-            );
-            if (clearScreen) {
-              out.writeln('\x1b[2J\x1b[H');
-            } else if (!first) {
-              out.writeln();
+          // SIGINT/SIGTERM precisam sair pelo `finally` de _withService para
+          // que service.dispose() (SQLite, http) rode.
+          final stop = Completer<void>();
+          void requestStop() {
+            if (!stop.isCompleted) stop.complete();
+          }
+
+          final subscriptions = <StreamSubscription<void>>[];
+          for (final signal in [ProcessSignal.sigint, ProcessSignal.sigterm]) {
+            try {
+              subscriptions.add(
+                signal.watch().listen(
+                  (_) => requestStop(),
+                  // SIGTERM no Windows falha de forma assíncrona.
+                  onError: (Object _) {},
+                ),
+              );
+            } on SignalException {
+              // Plataforma sem esse sinal (SIGTERM no Windows).
             }
-            first = false;
-            out.writeln(formatSnapshot(envelope, color: color));
-            out.writeln('\nAtualiza a cada ${interval}s · Ctrl+C para sair');
-            await Future<void>.delayed(Duration(seconds: interval));
+          }
+          final extra = stopSignal;
+          if (extra != null) {
+            subscriptions.add(extra.listen((_) => requestStop()));
+          }
+
+          try {
+            var first = true;
+            while (!stop.isCompleted) {
+              final envelope = await service.snapshot(
+                providers: providers,
+                noCache: true,
+              );
+              if (stop.isCompleted) break;
+              if (clearScreen) {
+                out.writeln('\x1b[2J\x1b[H');
+              } else if (!first) {
+                out.writeln();
+              }
+              first = false;
+              out.writeln(formatSnapshot(envelope, color: color));
+              out.writeln('\nAtualiza a cada ${interval}s · Ctrl+C para sair');
+              final tick = Completer<void>();
+              final handle = Timer(Duration(seconds: interval), () {
+                if (!tick.isCompleted) tick.complete();
+              });
+              await Future.any([tick.future, stop.future]);
+              handle.cancel();
+            }
+            return QdeckExitCode.ok;
+          } finally {
+            for (final subscription in subscriptions) {
+              await subscription.cancel();
+            }
           }
         },
       );
@@ -307,16 +365,36 @@ class QdeckCli {
     }
   }
 
+  /// Statusline roda a cada prompt de um terminal/editor: por padrão sai 0
+  /// mesmo com falha parcial ou total (a linha já mostra `!`), para não
+  /// quebrar o host. `--strict` devolve os exit codes de `show`.
   Future<int> _runStatusline(ArgResults root, ArgResults command) async {
-    return _withService(
-      _paths(root),
-      verbose: _globalFlag(root, 'verbose'),
-      body: (service) async {
-        final envelope = await service.snapshot();
-        out.writeln(formatStatusline(envelope));
-        return exitCodeForEnvelope(envelope);
-      },
-    );
+    final strict = command['strict'] == true;
+    try {
+      final providers = _parseProviders(command['provider'] as List<String>);
+      final ttl = _readTtl(command);
+      final noCache = command['no-cache'] == true;
+
+      return await _withService(
+        _paths(root),
+        verbose: _globalFlag(root, 'verbose'),
+        ttlSeconds: ttl,
+        lenient: !strict,
+        body: (service) async {
+          // Sem noCache o serviço serve o snapshot em cache enquanto o TTL
+          // valer; a rede só é tocada quando ele expira.
+          final envelope = await service.snapshot(
+            providers: providers,
+            noCache: noCache,
+          );
+          out.writeln(formatStatusline(envelope));
+          return strict ? exitCodeForEnvelope(envelope) : QdeckExitCode.ok;
+        },
+      );
+    } on FormatException catch (error) {
+      err.writeln(error.message);
+      return QdeckExitCode.usage;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -327,6 +405,7 @@ class QdeckCli {
     AppPaths paths, {
     required bool verbose,
     int? ttlSeconds,
+    bool lenient = false,
     required Future<int> Function(QuotaService service) body,
   }) async {
     QuotaService? service;
@@ -339,9 +418,17 @@ class QdeckCli {
       return await body(service);
     } on QdeckException catch (error) {
       err.writeln('Erro: ${redact(error.message)}');
+      if (lenient) {
+        out.writeln('qdeck !');
+        return QdeckExitCode.ok;
+      }
       return exitCodeForErrorCode(error.code.wireName);
     } catch (error) {
       err.writeln('Erro: falha inesperada (${error.runtimeType})');
+      if (lenient) {
+        out.writeln('qdeck !');
+        return QdeckExitCode.ok;
+      }
       return QdeckExitCode.partial;
     } finally {
       try {
@@ -467,7 +554,8 @@ class QdeckCli {
 
   bool _useColor({bool noColor = false}) {
     if (noColor) return false;
-    if (env.containsKey('NO_COLOR')) return false;
+    // no-color.org: só vale quando definida e não vazia.
+    if ((env['NO_COLOR'] ?? '').isNotEmpty) return false;
     return stdoutHasTerminal;
   }
 
@@ -562,6 +650,7 @@ class QdeckCli {
         valueHelp: 'N',
         help: 'Período em horas.',
       )
+      ..addFlag('no-color', negatable: false, help: 'Desabilita cores ANSI.')
       ..addFlag('help', abbr: 'h', negatable: false, help: 'Mostra ajuda.');
   }
 
@@ -601,7 +690,29 @@ class QdeckCli {
   void _addStatuslineCommand(ArgParser root) {
     final command = root.addCommand('statusline');
     _addGlobalOptions(command);
-    command.addFlag('help', abbr: 'h', negatable: false, help: 'Mostra ajuda.');
+    command
+      ..addMultiOption(
+        'provider',
+        splitCommas: true,
+        valueHelp: 'id',
+        help: 'Provedores (ex.: opencode,codex).',
+      )
+      ..addFlag(
+        'no-cache',
+        negatable: false,
+        help: 'Ignora o cache de snapshots.',
+      )
+      ..addOption(
+        'ttl',
+        valueHelp: 'segundos',
+        help: 'TTL do cache somente nesta execução.',
+      )
+      ..addFlag(
+        'strict',
+        negatable: false,
+        help: 'Devolve exit codes de erro/parcial (padrão: sempre 0).',
+      )
+      ..addFlag('help', abbr: 'h', negatable: false, help: 'Mostra ajuda.');
   }
 
   void _addVersionCommand(ArgParser root) {

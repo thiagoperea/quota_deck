@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'release_check.dart';
+
 const _packages = ['packages/models', 'packages/core', 'packages/cli'];
 
 /// Diretórios gerados que o `clean` pode apagar sem medo.
@@ -28,12 +30,28 @@ qdeck tasks:
   build-windows | build-macos | build-linux
   run-windows | run-macos | run-linux
   cli -- <args>
-  bump <versão> [build]   (atualiza app, pacotes, versões de código)
+  bump <versão> [build]   (atualiza app, pacotes, versões de código e
+                           cria o esqueleto nos CHANGELOG.md dos pacotes)
+  check-release [tag]     (versões coerentes em pubspecs, constantes e
+                           CHANGELOGs; com tag, confere a tag também)
   clean       (apaga apenas artefatos do projeto; não mexe no pub cache)
   installer   (Windows, Inno Setup no PATH)
 ''';
 
 Future<void> main(List<String> args) async {
+  // Todos os caminhos abaixo são relativos à raiz do repositório; resolve a
+  // partir do script para funcionar de qualquer diretório.
+  final root = repoRoot();
+  if (!File('${root.path}/app/pubspec.yaml').existsSync() ||
+      !Directory('${root.path}/packages').existsSync()) {
+    stderr.writeln(
+      'erro: não achei a raiz do repositório (esperado app/ e packages/ em '
+      '${root.path}). Rode `dart tool/tasks.dart` a partir de um checkout.',
+    );
+    exit(66);
+  }
+  Directory.current = root;
+
   final task = args.isEmpty ? 'help' : args.first;
   final rest = args.skip(1).toList(growable: false);
   switch (task) {
@@ -80,6 +98,23 @@ Future<void> main(List<String> args) async {
       ], cwd: 'packages/cli');
     case 'bump':
       await _bump(rest);
+    case 'check-release':
+      if (rest.length > 1) {
+        stderr.writeln('uso: dart tool/tasks.dart check-release [tag]');
+        exit(64);
+      }
+      final problems = checkRelease(
+        root,
+        tag: rest.isEmpty ? null : rest.first,
+      );
+      if (problems.isEmpty) {
+        stdout.writeln('versões coerentes.');
+      } else {
+        for (final problem in problems) {
+          stderr.writeln('erro: $problem');
+        }
+        exit(1);
+      }
     case 'clean':
       await _clean();
     case 'installer':
@@ -114,7 +149,13 @@ Future<String> _version() async {
     r'^version:\s*([0-9.]+)',
     multiLine: true,
   ).firstMatch(content);
-  if (match == null) return '0.0.0';
+  if (match == null) {
+    stderr.writeln(
+      'erro: não consegui ler `version:` em app/pubspec.yaml; '
+      'recusando seguir com versão inventada.',
+    );
+    exit(1);
+  }
   return match.group(1)!;
 }
 
@@ -208,6 +249,23 @@ Future<void> _bump(List<String> args) async {
     "const String cliVersion = '$version';",
   );
 
+  // CHANGELOGs dos pacotes: cria o esqueleto da versão se ainda não existir,
+  // para o `check-release` não passar com changelog velho.
+  for (final pkg in _packages) {
+    final file = File('$pkg/CHANGELOG.md');
+    final text = file.existsSync() ? file.readAsStringSync() : '';
+    final heading = RegExp(
+      '^#{1,3}\\s*v?${RegExp.escape(version)}\\b',
+      multiLine: true,
+    );
+    if (heading.hasMatch(text)) continue;
+    file.writeAsStringSync(
+      '# $version\n\n'
+      '- Versão alinhada com o app (sem mudanças próprias; edite se houver).\n'
+      '\n$text',
+    );
+  }
+
   // O lockfile do app carrega a versão dos path deps.
   await _run(_flutter, ['pub', 'get'], cwd: 'app');
   for (final pkg in _packages) {
@@ -216,7 +274,8 @@ Future<void> _bump(List<String> args) async {
 
   stdout.writeln(
     'versão $version+$nextBuild aplicada em app, models, core e cli.\n'
-    'Falta atualizar o CHANGELOG.md.',
+    'Falta atualizar o CHANGELOG.md da raiz (e revisar os esqueletos em '
+    'packages/*/CHANGELOG.md). Depois: dart tool/tasks.dart check-release',
   );
 }
 

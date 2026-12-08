@@ -1,6 +1,10 @@
 name: ci
 
 env:
+  # Actions de terceiros pinadas por SHA de commit (tag no comentário). Para
+  # atualizar: `git ls-remote --tags https://github.com/<dono>/<repo>` e
+  # troque SHA + comentário juntos. Nunca use SHA que você não resolveu.
+  #
   # Pinado de propósito: nativeapi 0.5.10 (última) usa Isolate.create, que não
   # existe no Flutter 3.50+. Suba a versão junto com o nativeapi.
   FLUTTER_VERSION: 3.47.9
@@ -20,8 +24,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Falha cedo (segundos) se a versão está incoerente, antes de gastar minutos
+  # de runner em teste/build. Em tag, confere também tag x versão.
+  verify:
+    name: verify versão
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Conferir versões, CHANGELOGs e tag
+        shell: bash
+        run: |
+          set -e
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            dart tool/release_check.dart "${GITHUB_REF_NAME}"
+          else
+            dart tool/release_check.dart
+          fi
+
   test:
     name: test (${{ matrix.os }})
+    needs: verify
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -29,9 +55,9 @@ jobs:
         os: [macos-latest, ubuntu-latest, windows-latest]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
@@ -105,6 +131,7 @@ jobs:
           for d in packages/models packages/core packages/cli app; do
             (cd "$d" && dart format --output=none --set-exit-if-changed lib test)
           done
+          (cd packages/core && dart format --output=none --set-exit-if-changed tool)
           dart format --output=none --set-exit-if-changed tool
 
       - name: analyze app
@@ -145,11 +172,11 @@ jobs:
   build-macos:
     name: build macOS .app
     if: github.event_name != 'pull_request'
-    needs: test
+    needs: [test, verify]
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
@@ -159,7 +186,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent \
             app/build/macos/Build/Products/Release/quota_deck.app \
             quota_deck-macos.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: quota_deck-macos
           path: quota_deck-macos.zip
@@ -168,11 +195,11 @@ jobs:
   build-windows:
     name: build Windows .exe
     if: github.event_name != 'pull_request'
-    needs: test
+    needs: [test, verify]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
@@ -186,7 +213,9 @@ jobs:
           "version=$v" >> $env:GITHUB_OUTPUT
       - name: Install Inno Setup
         shell: pwsh
-        run: choco install innosetup --no-progress -y
+        # Versão pinada (o .iss usa recursos do Inno Setup 6.3+). Ao subir,
+        # confira a versão em https://community.chocolatey.org/packages/InnoSetup
+        run: choco install innosetup --version 6.7.1 --no-progress -y
       - name: Build installer
         shell: pwsh
         run: |
@@ -198,13 +227,13 @@ jobs:
         shell: pwsh
         run: |
           Compress-Archive -Path app/build/windows/x64/runner/Release/* `
-            -DestinationPath quota_deck-windows.zip
-      - uses: actions/upload-artifact@v4
+            -DestinationPath "quota_deck-${{ steps.version.outputs.version }}-windows.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: quota_deck-windows
-          path: quota_deck-windows.zip
+          path: quota_deck-${{ steps.version.outputs.version }}-windows.zip
           retention-days: 7
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: quota_deck-windows-installer
           path: dist-installer/*.exe
@@ -213,11 +242,11 @@ jobs:
   build-linux:
     name: build Linux bundle
     if: github.event_name != 'pull_request'
-    needs: test
+    needs: [test, verify]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
@@ -230,7 +259,7 @@ jobs:
         run: |
           tar -czf quota_deck-linux.tar.gz \
             -C app/build/linux/x64/release/bundle .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: quota_deck-linux
           path: quota_deck-linux.tar.gz
@@ -239,34 +268,37 @@ jobs:
   release:
     name: release ${{ github.ref_name }}
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-macos, build-windows, build-linux]
+    # Só o que vira asset: Windows e Linux. O macOS não entra (sem
+    # notarização o release não leva binário), então uma falha de build-macos
+    # não bloqueia a publicação. `verify` já garantiu tag x versão.
+    needs: [verify, build-windows, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - name: Conferir tag x pubspec
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: artifacts
+      - name: Reunir assets e gerar SHA256SUMS
         shell: bash
         run: |
           set -e
-          tag="${GITHUB_REF_NAME#v}"
-          version=$(grep -m1 '^version:' app/pubspec.yaml | sed 's/version: *//' | cut -d+ -f1)
-          echo "tag=$tag pubspec=$version"
-          if [ "$tag" != "$version" ]; then
-            echo "::error::tag $tag != app/pubspec.yaml $version"
-            exit 1
-          fi
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-      - name: List assets
-        run: find artifacts -type f | sort
-      - uses: softprops/action-gh-release@v2
+          mkdir release
+          cp artifacts/quota_deck-windows/*.zip release/
+          cp artifacts/quota_deck-windows-installer/*.exe release/
+          cp artifacts/quota_deck-linux/*.tar.gz release/
+          (cd release && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           name: QuotaDeck ${{ github.ref_name }}
           generate_release_notes: true
           append_body: true
           body: |
+            **Verificação:** confira os binários com `sha256sum -c SHA256SUMS`
+            (checksums publicados; sem SBOM nem assinatura Authenticode por
+            enquanto, veja SECURITY.md).
+
             **macOS:** este release não traz binário. Sem Developer ID/
             notarização, o macOS marca o app baixado como "danificado".
             Compile localmente:
@@ -277,7 +309,4 @@ jobs:
             ```
           # macOS fica de fora: sem notarização o Gatekeeper bloqueia o app
           # baixado. O build continua no CI como artefato para os mantenedores.
-          files: |
-            artifacts/quota_deck-windows/quota_deck-windows.zip
-            artifacts/quota_deck-windows-installer/*.exe
-            artifacts/quota_deck-linux/quota_deck-linux.tar.gz
+          files: release/*

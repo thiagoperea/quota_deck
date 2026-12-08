@@ -36,3 +36,4 @@ docs/pesquisa/fixtures/local/
 .vscode/
 dist/
 dist-installer/
+dist-mock/

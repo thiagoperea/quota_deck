@@ -4,7 +4,7 @@ O QuotaDeck lê credenciais locais; por isso, além do código, a revisão de se
 
 ## Setup
 
-Requisitos: Flutter 3.47+ e a toolchain do seu sistema (Xcode no macOS, Visual Studio Desktop C++ no Windows, GTK/CMake/Ninja no Linux).
+Requisitos: Flutter 3.47.x (o CI fixa 3.47.9; veja `docs/build.md`) e a toolchain do seu sistema (Xcode no macOS, Visual Studio Desktop C++ no Windows, GTK/CMake/Ninja no Linux).
 
 ```bash
 cd quota_deck
