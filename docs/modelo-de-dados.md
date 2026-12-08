@@ -192,7 +192,7 @@ CREATE INDEX idx_snapshots_window_time
 - Retenção: 30 dias (config).
 - Amostragem: 5 min ou delta >= 1%.
 - `stale` não é gravado por padrão.
-- Export: **roadmap** (CSV `provider,window_id,used_percent,fetched_at`). Hoje há `qdeck history` em texto/JSON.
+- Export: **roadmap** (CSV `provider,window_id,used_percent,fetched_at`). Hoje há `qdeck history` em texto; o JSON está em `qdeck show --json`.
 
 ### 5.1 Burn rate
 
@@ -250,8 +250,6 @@ class AppConfig {
   final int resetSoonMinutes;       // default 15
   final String theme;               // system|dark|light
   final bool launchAtLogin;
-  final bool allowProbe;            // default false
-  final bool allowOAuthRefresh;     // default false
   final List<String> providerOrder; // vazio = alfabética
   final Map<String, WindowVisibility> windowVisibility; // provider|windowId
   final bool checkUpdates;          // default true

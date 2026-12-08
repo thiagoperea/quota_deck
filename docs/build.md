@@ -41,8 +41,8 @@ o Makefile apenas delega para ele.
 Outras tarefas de versão:
 
 ```bash
-dart tool/tasks.dart bump 0.7.3          # app, pacotes, constantes e esqueleto dos CHANGELOG.md dos pacotes
-dart tool/tasks.dart check-release v0.7.3 # versões, CHANGELOGs e tag coerentes
+dart tool/tasks.dart bump 0.9.0          # app, pacotes, constantes e esqueleto dos CHANGELOG.md dos pacotes
+dart tool/tasks.dart check-release v0.9.0 # versões, CHANGELOGs e tag coerentes
 ```
 
 O CI roda o mesmo `tool/release_check.dart` no job `verify` (antes de testes e

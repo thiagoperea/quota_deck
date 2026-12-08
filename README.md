@@ -32,12 +32,12 @@ qdeck doctor
 Exemplo do `qdeck show`:
 
 ```text
-Provedor     Conta                  Janela                                Uso                           Reset          Status
------------  ---------------------  ------------------------------------  ----------------------------  -------------  ------
-OpenCode     OpenCode (Default)     5 horas                               [░░░░░░░░░░░░░░░░░░░░] 2%     em 1 h 46 min  ok
-Antigravity  Antigravity            Semanal (7d) · Gemini Models          [███████████░░░░░░░░░] 58,5%  em 3 d 18 h    ok
-Codex        Codex (plus)           5 horas                               [░░░░░░░░░░░░░░░░░░░░] 1%     em 2 h 47 min  ok
-Claude       Claude Desktop (team)  5 horas                               [░░░░░░░░░░░░░░░░░░░░] 3%     em 1 h 32 min  ok
+Provedor     Conta                  Janela                                Uso                           Reset          Fonte      Status
+-----------  ---------------------  ------------------------------------  ----------------------------  -------------  ---------  ------
+OpenCode     OpenCode (Default)     5 horas                               [░░░░░░░░░░░░░░░░░░░░] 2%     em 1 h 46 min  api        ok
+Antigravity  Antigravity            Semanal (7d) · Gemini Models          [███████████░░░░░░░░░] 58,5%  em 3 d 18 h    rpc        ok
+Codex        Codex (plus)           5 horas                               [░░░░░░░░░░░░░░░░░░░░] 1%     em 2 h 47 min  api        ok
+Claude       Claude Desktop (team)  5 horas                               [░░░░░░░░░░░░░░░░░░░░] 3%     em 1 h 32 min  api        ok
 ```
 
 Pra ativar o `qdeck` globalmente no terminal:

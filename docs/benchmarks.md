@@ -1,6 +1,6 @@
 # Benchmark do core Dart — 08/11/2026
 
-Ambiente: macOS 27.0.1, MacBook Air arm64, 16 GB RAM, Flutter/Dart 3.13.7.
+Ambiente: macOS 27.0.1, MacBook Air arm64, 16 GB RAM, Flutter/Dart 3.13.7 (medição anterior à migração para Flutter 3.50.2/Dart 3.14.2).
 Método: `packages/core/tool/bench.dart`, uma execução por provider, sem cache (`noCache: true`), incluindo startup do processo Dart.
 
 | Provider | Latência | Janelas | Erros | Fonte |

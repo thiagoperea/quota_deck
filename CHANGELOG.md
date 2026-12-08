@@ -1,5 +1,161 @@
 # Changelog
 
+## 0.9.0
+
+Migração para Flutter 3.50.2/Dart 3.14 e revisão completa de confiabilidade: cancelamento real de leituras, backoff limitado, persistência multi-processo, CLI honesta nas bordas e telas do app que não prometem o que não aconteceu. Sem mudança de contrato nos dados locais (config antiga com llowProbe/llowOAuthRefresh continua lendo; as chaves somem no próximo save).
+
+### Manutenção
+- **Migração para Flutter 3.50.2 / Dart 3.14:** o pin em 3.47.9 existia porque
+  o `nativeapi 0.5.x` usava `Isolate.create` (removido no Dart 3.14). Com a onda
+  sincronizada de 2026-12-01 (`nativeapi 0.6.3`, `window_manager 0.7.2`,
+  `tray_manager 0.9.2`), Flutter, Dart e os plugins desktop sobem juntos; a API
+  legada (`legacy.dart`) usada pelo app foi mantida pelos pacotes, então não há
+  mudança de comportamento. Os imports de `material.dart` migraram para os
+  pacotes standalone `material_ui`/`cupertino_ui` (depreciação formal na 3.50,
+  via `dart fix`). O Impeller continua desligado no macOS até o smoke manual
+  da bandeja (30 cliques mini↔dashboard) validar a 3.50.
+
+### Configuração
+- **Configuração inválida não vaza mais por nenhum caminho:** `copyWith` e a
+  gravação (`updateConfig`) aplicam a mesma normalização do `fromJson`
+  (`AppConfig.normalized()`): `retentionDays >= 1` (um 0 apagaria o histórico
+  no prune), limiares sempre ordenados, tempos não negativos e tema válido.
+- As flags `allowProbe`/`allowOAuthRefresh` foram **removidas**: existiam no
+  modelo e na saída de `qdeck settings`, mas nada no core as lia — era um
+  interruptor decorativo. Configurações antigas continuam compatíveis: as
+  chaves são ignoradas na leitura e não são regravadas.
+- `refresh(forceDetect: ...)`: o refresh manual (botão, bandeja, wizard)
+  revalida a detecção de instalados antes de ler — binário instalado com o app
+  aberto aparece na hora. O polling silencioso continua sem forçar.
+
+### Leitura, cancelamento e worker
+- **Single-flight no core:** chamadas concorrentes idênticas de `snapshot()` (e
+  a detecção em andamento) compartilham o mesmo Future — nada de rede,
+  processos e sondagens duplicados. Pedidos de provedores distintos continuam
+  independentes.
+- **Orçamento sem vazamento:** o piso de 250 ms do `ReadBudget` agora vale só
+  para a primeira etapa; depois disso o tempo restante vale cru (inclusive
+  zero), então fallback nenhum estoura o teto externo "emprestado".
+- **Cancelamento real (não só no papel):** cada leitura ganha um
+  `CancellationToken`. Quando o timeout externo estoura, o serviço cancela e
+  o que o provedor abriu é derrubado — cliente HTTP descartável da leitura
+  (OpenCode/Claude/Codex/Antigravity), sessão do `codex app-server` — e os
+  adapters param entre etapas (Claude não começa o próximo token, Codex não
+  cai para o fallback, Antigravity não abre a porta HTTPS) depois da
+  desistência.
+- **Worker do app:** o isolate avisa quando *começa* a executar uma chamada
+  (`started`) e o prazo de 45 s conta da execução, não do tempo na fila — um
+  `saveSettings` atrás de dois refreshes longos não é mais descartado à toa.
+
+### CLI (`qdeck`)
+- **Sem dado não é sucesso:** envelope vazio faz `show`/`json` saírem com
+  `noData` (7) e o `statusline` imprimir `!` em vez de uma linha em branco
+  (no `--strict`, envelope vazio também sai 7).
+- **Statusline nunca quebra a linha:** opção inválida (`--provider`/`--ttl`)
+  imprime `!` no stdout e sai `0` sem `--strict` (antes saía 64 sem imprimir
+  nada); com `--strict` mantém o 64.
+- **Precedência de exit codes:** provedor desabilitado não sobrescreve mais um
+  erro específico — auth/rede/rate-limit simultâneos ao aviso de desabilitado
+  devolvem o código deles, não `partial`. Pedir só o desabilitado sai
+  `noData` (envelope vazio), com o aviso explicando no stderr.
+- **`doctor` sem nenhum check** (todos os provedores desabilitados) sai
+  `partial` em vez de sucesso silencioso; `warn` continua não reprovando.
+- **`watch` resiliente:** falha transitória de um ciclo vai pro stderr
+  (redigida), mantém o último quadro bom e segue; saída normal (Ctrl+C) é
+  `ok` se algum ciclo respondeu e `partial` se todos falharam. O clear-screen
+  passa a respeitar `NO_COLOR`.
+- **Tabela segura:** rótulos de conta/janela vindos de API/config são
+  sanitizados (sem escape/controle/quebra de linha), segredos redigidos e
+  e-mails mascarados também nessas células; erros globais do envelope agora
+  aparecem na tela humana junto dos por-provedor (deduplicados); decimal do
+  `history` em vírgula, como os percentuais.
+
+### Espera e detecção (core)
+- **Backoff com teto e jitter:** `Retry-After` vale no máximo **1 hora**
+  (também aplicado ao que vem do arquivo de cache) com jitter de ±20%, e o
+  cálculo via HTTP-date usa o relógio injetado do serviço.
+- **Falha de sondagem expira rápido:** listagem de processos que falhou e
+  `which` sem resultado ficam em cache por ~10–15 s (não 5 min/sessão) —
+  binário instalado depois do start aparece sem "Verificar agora".
+- **Caminhos mascarados na origem:** `location` das superfícies CLI/Desktop
+  (OpenCode, Codex, Claude) passa por `maskPath` ao ser montado, então nenhum
+  JSON/log expõe o username por esquecimento de um consumidor.
+- **Diagnósticos em máquina real viraram correção:** (1) falha genérica ao ler
+  o banco do OpenCode agora é `credentialUnreadable` ("não consegui ler"),
+  não "sem credencial" — inclusive com a mensagem no log verbose;
+  histórico indisponível idem. (2) Codex: binário embutido do Desktop
+  (`%LOCALAPPDATA%\OpenAI\Codex\bin\<versão>\codex.exe`, fora do PATH) passa a
+  ser encontrado, e no Windows/Linux o diretório do app conta como instalado
+  — o fallback via `auth.json` não fica mais inalcançável com o app fechado.
+  (3) `doctor` do Claude: CLI sem login com sessão do Desktop válida vira
+  `warn` (agregação por provedor), não `fail`.
+
+### Persistência multi-processo
+- **App e CLI não se sobrescrevem mais:** config e cache são gravados sob um
+  lock exclusivo entre processos (`<arquivo>.lock`, com roubo de lock órfão
+  após o prazo e timeout em vez de escrita às cegas).
+- **Config recarrega quando muda por fora:** `ConfigStore.load()` confere o
+  conteúdo do arquivo e relê se outro processo (ou edição manual) salvou —
+  nada de cópia em memória eterna até reiniciar o app.
+- **Cache mescla no save:** entradas e backoffs vindos do disco são fundidos
+  (mais novo vence) antes de gravar, então o save de uma instância não apaga
+  o que a outra escreveu.
+- Save de config com falha agora limpa o arquivo temporário (antes sobrava).
+
+### Aplicação
+- **Notificação de teste honesta:** o serviço devolve se o sistema aceitou a
+  entrega (`show` retorna `bool`); settings não diz mais "enviada" quando
+  nada foi entregue.
+- **Bandeja indisponível avisa na janela:** banner persistente explicando que
+  fechar encerra o app (antes era só um `debugPrint`).
+- **Wizard e settings ao vivo:** o assistente escuta o estado e atualiza
+  status/passos quando detecção e refresh de fundo concluem; os resumos de
+  detecção no settings também. O wizard abre **imediatamente** (a detecção
+  roda em segundo plano) em vez de esperar a varredura terminar, e fechar com
+  falha ao salvar o onboarding avisa em vez de fechar como se tivesse salvo.
+- **Menu da bandeja sem janela fantasma:** "Detectar provedores" mostra a
+  janela antes do diálogo; settings/customize esperam a rota montar (fim do
+  frame, com tentativas) em vez de um delay fixo de 120 ms que perdia cliques
+  em boot frio.
+- **Dedupe de notificação sem I/O por poll:** o estado só é regravado quando
+  muda de fato, com arquivo temporário único por save.
+- **Autostart no macOS confere o resultado:** exit codes do `launchctl` são
+  verificados (o toggle não mostra mais ligado com o agent não carregado).
+- **Erros não tratados registrados:** zona guardada + handlers de Flutter/Plataforma
+  no `main` (antes, erro de timer/handler da bandeja sumia ou derrubava sem rastro).
+
+### Testes e limpeza interna
+- Cobertura dos pontos cegos: matriz de status HTTP (200/401/403/429/500) dos
+  provedores, fallback HTTPS e porta inválida do Antigravity, parse robusto do
+  models, single-flight de detecção, e round-trip real de DPAPI + AES-GCM do
+  safeStorage no Windows (Linux: `null` sem suporte).
+- **Redação recursiva de verdade:** `details` de erro agora redige mapas dentro
+  de listas e qualquer valor sob chave sensível (`token`, `access`, …) — antes
+  o segredo vazava.
+- Fração `remainingFraction` não-finita (NaN/Infinity) do Antigravity é
+  ignorada em vez de virar janela fantasma em 0%.
+- Limpeza sem mudança de comportamento: código morto removido (`loadDoctor`
+  do app, `antigravityToken`, `runningProcesses`, `isExpired`, `shortEmail`,
+  enum `clockSkew` nunca lançado, dep `async` do core) e helpers únicos —
+  `parseDate` para expiração, numéricos do models no Codex, `chmodFile` e
+  `httpStatusException` nos quatro provedores.
+
+### Release e CI
+- **Timeouts por job no CI** e runners com versão pinada
+  (`ubuntu-24.04`/`windows-2025`/`macos-26`) em vez de `*-latest` flutuante.
+- **Lockfiles versionados em todos os pacotes** e `pub get --enforce-lockfile`
+  no CI: resolução reproduzível a cada run.
+- **Dependabot** semanal para actions e pub.
+- **Instalador validado em todo PR** (job que compila o `.iss` com fonte
+  fictícia); `tasks installer` falha claro sem Inno Setup ou sem o exe de
+  build; `.iss` com `LicenseFile` real e pré-requisito de VC++ documentado.
+- **`bump` transacional:** valida tudo antes de escrever (build numérico,
+  SemVer com pré-release), faz rollback se o `pub get` falhar;
+  `release_check` aceita pré-release e tem testes próprios.
+- `SHA256SUMS` gerado de lista explícita de artefatos (não inclui a si mesmo
+  em reruns). Makefile delega `test-core`/`test-app`/`cli-install` ao
+  `tasks.dart` e ganha o alvo `check-release`.
+
 ## 0.8.0
 
 Revisão completa de código: correção de bugs, timeouts e processos mais

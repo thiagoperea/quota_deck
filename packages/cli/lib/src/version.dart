@@ -2,4 +2,4 @@
 ///
 /// Precisa bater com `version:` do `pubspec.yaml`; o teste
 /// `test/version_test.dart` falha se divergirem.
-const String cliVersion = '0.8.0';
+const String cliVersion = '0.9.0';

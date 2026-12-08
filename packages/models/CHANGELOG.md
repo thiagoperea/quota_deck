@@ -1,3 +1,16 @@
+# 0.9.0
+
+- SDK mínimo sobe para Dart ^3.14.0 (alinha com Flutter 3.50.2; sem mudança de API).
+- **Validação única de config:** novo `AppConfig.normalized()` (limiares ordenados,
+  `retentionDays >= 1`, tempos não negativos, tema válido) aplicado por `fromJson`,
+  `copyWith` e `updateConfig` — caminho nenhum produz config inválida.
+- Flags `allowProbe`/`allowOAuthRefresh` removidas (ninguém as lia); JSON antigo
+  com as chaves continua sendo aceito e elas não são regravadas.
+- **Redação de `details` recursiva e por chave:** lista-de-mapas e qualquer
+  valor sob chave sensível (`isSensitiveKey`) são redigidos; antes, mapa dentro
+  de lista vazava o segredo cru.
+- `shortEmail` removida (nunca usada; `maskEmail` é a única máscara).
+
 # 0.8.0
 
 - `parseDate` lê epoch numérico em string (antes virava o ano 169999) e trata
