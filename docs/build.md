@@ -4,16 +4,18 @@
 
 | Ferramenta | Uso |
 |---|---|
-| Flutter 3.47.x / Dart 3.13+ | app, core e CLI (o CI fixa 3.47.9) |
+| Flutter 3.50.x / Dart 3.14+ | app, core e CLI (o CI fixa 3.50.2) |
 | Xcode 27+ | build macOS (macOS 26.6+, Apple Silicon) |
 | Visual Studio Desktop C++ | build Windows |
 | GTK 3, X11, Xi, libnotify, CMake, Ninja, Clang | build Linux |
 | Inno Setup 6.3+ | instalador Windows (o CI usa 6.7.1) |
 | Node/npm | não é usado |
 
-> O CI fixa **Flutter 3.47.9** (`FLUTTER_VERSION` em `.github/workflows/ci.yml`).
-> O `nativeapi 0.5.10` (última publicada) usa `Isolate.create`, que não existe
-> no Flutter 3.50+. Ao subir o Flutter, atualize o `nativeapi` primeiro.
+> O CI fixa **Flutter 3.50.2** (`FLUTTER_VERSION` em `.github/workflows/ci.yml`).
+> O ecossistema desktop (`nativeapi`/`window_manager`/`tray_manager`) sai em
+> onda sincronizada e exige Flutter >=3.50 / Dart ^3.14 desde 2026-12-01 —
+> suba Flutter e os três pacotes juntos. (Antes disso, o `nativeapi 0.5.x` usava
+> `Isolate.create`, removido no Dart 3.14, e travava o upgrade.)
 
 ```bash
 flutter --version
@@ -33,6 +35,8 @@ dart tool/tasks.dart setup
 
 `tool/tasks.dart` resolve a raiz do repositório a partir do próprio script,
 então pode ser chamado de qualquer diretório (`dart /caminho/tool/tasks.dart test`).
+No Windows sem `make` no PATH, rode `dart tool/tasks.dart <tarefa>` direto —
+o Makefile apenas delega para ele.
 
 Outras tarefas de versão:
 
@@ -230,7 +234,7 @@ Se o passo 2 falhar, o runner voltou a encerrar no último fechamento
 | Sintoma | Ação |
 |---|---|
 | Tray não aparece no Linux | precisa de AppIndicator no painel (KDE, Ubuntu com extensão) |
-| App fecha ao clicar na bandeja (macOS) | confira `FLTEnableImpeller` = `false` no `macos/Runner/Info.plist`: o Impeller do Flutter 3.47.9 quebra no resize da janela do mini |
+| App fecha ao clicar na bandeja (macOS) | confira `FLTEnableImpeller` no `macos/Runner/Info.plist`: desligado porque o Impeller do Flutter 3.47.9 quebrava no resize da janela do mini; religar só após o smoke do passo 4 acima passar na 3.50 |
 | `xcodebuild requires Xcode` | instalar Xcode; os testes Dart e a CLI seguem funcionando |
 | Claude com `AUTH_EXPIRED` | abrir o Claude Code e renovar; o app não renova refresh token |
 | Antigravity sem dados | abrir o Antigravity; o RPC local depende do app rodando |

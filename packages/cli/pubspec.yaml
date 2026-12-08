@@ -7,7 +7,7 @@ executables:
   qdeck:
 
 environment:
-  sdk: ^3.13.0
+  sdk: ^3.14.0
 
 dependencies:
   quota_deck_core:
@@ -16,7 +16,6 @@ dependencies:
     path: ../models
   args: ^2.7.0
   http: ^1.5.0
-  path: ^1.9.1
 
 dev_dependencies:
   lints: ^6.0.0
