@@ -41,6 +41,20 @@ void main() {
     expect(stale.windows.first.usedPercent, 42);
   });
 
+  test('setBackoff limita o teto a 1h', () {
+    final cache = SnapshotCache(file: file);
+    final before = DateTime.now().toUtc();
+    cache.setBackoff(ProviderId.opencode, before.add(const Duration(days: 10)));
+    final capped = cache.backoffUntil(ProviderId.opencode)!;
+    // Tolerância de 2 s: o relógio anda entre capturar `before` e o teto
+    // ser calculado dentro de setBackoff.
+    expect(
+      capped.difference(before),
+      lessThanOrEqualTo(const Duration(hours: 1, seconds: 2)),
+    );
+    expect(capped.difference(before), greaterThan(const Duration(minutes: 59)));
+  });
+
   test('returns null for unknown provider', () {
     final cache = SnapshotCache(file: file);
     expect(cache.get(ProviderId.codex), isNull);

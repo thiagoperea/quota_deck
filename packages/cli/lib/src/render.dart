@@ -10,7 +10,8 @@ const _green = '\x1b[32m';
 const _yellow = '\x1b[33m';
 const _red = '\x1b[31m';
 const _barWidth = 20;
-final _ansiPattern = RegExp(r'\x1B\[[0-9;]*m');
+final _ansiPattern = RegExp(r'\x1B\[[0-9;:]*[A-Za-z]');
+final _controlPattern = RegExp(r'[\x00-\x1F\x7F]+');
 
 /// Renderiza o envelope de snapshot como tabela humana.
 String formatSnapshot(
@@ -22,7 +23,7 @@ String formatSnapshot(
   final rows = <List<String>>[];
 
   for (final result in envelope.results) {
-    final account = _accountLabel(result.account);
+    final account = _safeCell(_accountLabel(result.account));
     if (result.windows.isEmpty) {
       final status = result.hasError ? 'erro' : 'sem dados';
       rows.add([
@@ -38,9 +39,11 @@ String formatSnapshot(
     }
 
     for (final window in result.windows) {
-      final windowLabel = window.group == null
-          ? window.label
-          : '${window.label} · ${window.group}';
+      final windowLabel = _safeCell(
+        window.group == null
+            ? window.label
+            : '${window.label} · ${window.group}',
+      );
       rows.add([
         result.provider.displayName,
         account,
@@ -115,6 +118,9 @@ String formatStatusline(SnapshotEnvelope envelope) {
       parts.add('$code ${formatPercent(window.usedPercent)}%');
     }
   }
+  // Nenhum provedor no envelope: a linha não pode sair vazia (o host a
+  // mostraria como "tudo certo"). Mesmo glifo dos erros por provedor.
+  if (parts.isEmpty) return '!';
   return parts.join(' · ');
 }
 
@@ -127,9 +133,9 @@ String formatDoctor(List<DoctorCheck> checks, {bool color = false}) {
     for (final check in checks)
       [
         check.provider.displayName,
-        check.label,
+        _safeCell(check.label),
         _style(check.status.wireName, _doctorColor(check.status), color),
-        _maskHome(redact(check.message)),
+        _safeCell(check.message),
       ],
   ];
 
@@ -167,16 +173,16 @@ String formatHistory(HistorySummary summary, {bool color = false}) {
   final buffer = StringBuffer();
   buffer.writeln(
     _style(
-      'Histórico: ${summary.provider.displayName} / ${summary.windowId}',
+      'Histórico: ${summary.provider.displayName} / ${_safeCell(summary.windowId)}',
       _bold,
       color,
     ),
   );
 
-  final burn = summary.burnRatePerHour.toStringAsFixed(1);
+  final burn = _decimal(summary.burnRatePerHour);
   final eta = summary.etaHours == null
       ? 'sem consumo'
-      : '${summary.etaHours!.toStringAsFixed(1)} h';
+      : '${_decimal(summary.etaHours!)} h';
   buffer.writeln('Burn rate: $burn%/h   ETA: $eta');
 
   if (summary.samples.isEmpty) {
@@ -201,7 +207,7 @@ String formatSettings(AppConfig config) {
   final providers = config.providers.entries.toList()
     ..sort((a, b) => a.key.compareTo(b.key));
   final providerList = providers
-      .map((entry) => '${entry.key}=${entry.value ? 'on' : 'off'}')
+      .map((entry) => '${_safeCell(entry.key)}=${entry.value ? 'on' : 'off'}')
       .join(', ');
 
   final buffer = StringBuffer()
@@ -218,9 +224,7 @@ String formatSettings(AppConfig config) {
     )
     ..writeln('Reset próximo: ${config.resetSoonMinutes} min')
     ..writeln('Tema: ${config.theme}')
-    ..writeln('Iniciar no login: ${config.launchAtLogin ? 'on' : 'off'}')
-    ..writeln('Probe: ${config.allowProbe ? 'on' : 'off'}')
-    ..writeln('OAuth refresh: ${config.allowOAuthRefresh ? 'on' : 'off'}');
+    ..writeln('Iniciar no login: ${config.launchAtLogin ? 'on' : 'off'}');
   return buffer.toString().trimRight();
 }
 
@@ -256,7 +260,34 @@ String _doctorColor(DoctorStatus status) => switch (status) {
 String _style(String value, String code, bool color) =>
     color ? '$code$value$_reset' : value;
 
-int _visibleLength(String value) => value.replaceAll(_ansiPattern, '').length;
+int _visibleLength(String value) =>
+    value.replaceAll(_ansiPattern, '').runes.length;
+
+/// Decimal no mesmo padrão pt-BR dos percentuais (`10,0`, não `10.0`).
+String _decimal(double value) => value.toStringAsFixed(1).replaceAll('.', ',');
+
+final _emailPattern = RegExp(
+  r'[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}',
+);
+
+/// Texto vindo de API/config entra na tabela como célula segura: sem
+/// sequências de escape/controle (que quebram a linha ou sequestram o
+/// terminal mesmo com `--no-color`), sem segredos, sem e-mails crus
+/// (`redact` não cobre e-mail solto em texto) e sem o caminho de casa.
+String _safeCell(String value) {
+  final stripped = redact(
+    value
+        .replaceAll(_ansiPattern, ' ')
+        .replaceAll(_controlPattern, ' ')
+        .replaceAll(RegExp(r' {2,}'), ' ')
+        .trim(),
+  );
+  final maskedEmails = stripped.replaceAllMapped(
+    _emailPattern,
+    (match) => maskEmail(match.group(0)),
+  );
+  return _maskHome(maskedEmails);
+}
 
 String _pad(String value, int width) =>
     value + ' ' * math.max(0, width - _visibleLength(value));
@@ -276,18 +307,23 @@ String _formatTimestamp(DateTime value) {
 }
 
 void _writeErrors(StringBuffer buffer, SnapshotEnvelope envelope, bool color) {
-  final resultMessages = <String>[
+  // Erros por resultado primeiro; depois os globais que ainda não apareceram
+  // (sem dedupe, o mesmo erro sairia duas vezes — envelope.errors é a soma
+  // dos erros dos resultados). Antes, qualquer erro por resultado calava os
+  // globais na tela humana (o JSON mostrava tudo).
+  final seen = <String>{};
+  final messages = <String>[
     for (final result in envelope.results)
       for (final error in result.errors)
-        '${result.provider.displayName} ${error.code}: '
-            '${_maskHome(redact(error.message))}',
+        if (seen.add('${error.code}|${error.message}'))
+          '${result.provider.displayName} ${error.code}: '
+              '${_safeCell(error.message)}',
   ];
-  final messages = resultMessages.isNotEmpty
-      ? resultMessages
-      : [
-          for (final error in envelope.errors)
-            '${error.code}: ${_maskHome(redact(error.message))}',
-        ];
+  for (final error in envelope.errors) {
+    if (seen.add('${error.code}|${error.message}')) {
+      messages.add('${error.code}: ${_safeCell(error.message)}');
+    }
+  }
   if (messages.isEmpty) return;
 
   buffer.writeln();

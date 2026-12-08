@@ -98,7 +98,9 @@ class ClaudeProvider implements ProviderAdapter {
       authenticated: authenticated,
       live: token != null,
       location: historyFile == null
-          ? installedDir
+          ? (installedDir == null
+                ? null
+                : AppPaths.maskPath(installedDir, env: ctx.env))
           : AppPaths.maskPath(historyFile.path, env: ctx.env),
       account: null,
       reason: token != null
@@ -162,6 +164,10 @@ class ClaudeProvider implements ProviderAdapter {
       transportError = error;
     }
 
+    // Cancelado no meio: não começa a próxima etapa (token Desktop nem
+    // histórico) depois que o chamador já desistiu.
+    ctx.cancellation.throwIfCancelled();
+
     // 2. Sessão OAuth do Claude Desktop (GUI). Mesma API, token do app.
     if (rateLimited == null) {
       final desktopToken = await readClaudeDesktopToken(ctx);
@@ -183,6 +189,8 @@ class ClaudeProvider implements ProviderAdapter {
         }
       }
     }
+
+    ctx.cancellation.throwIfCancelled();
 
     // 3. Histórico local do Desktop: estimado, mas melhor que nada.
     final desktop = await _readDesktop(ctx);
@@ -236,28 +244,16 @@ class ClaudeProvider implements ProviderAdapter {
         )
         .timeout(ctx.stepTimeout(StepTimeouts.http));
 
-    if (response.statusCode == 401) {
-      throw QdeckException(
-        code: QdeckErrorCode.authExpired,
-        provider: id,
-        message: 'Sessão do $accountLabel expirou. Abra o app e faça login.',
-      );
-    }
-    if (response.statusCode == 429) {
-      throw QdeckException(
-        code: QdeckErrorCode.rateLimited,
-        provider: id,
-        message: 'Rate limit no endpoint de uso do $accountLabel.',
-        details: rateLimitDetails(response.headers),
-      );
-    }
-    if (response.statusCode != 200) {
-      throw QdeckException(
-        code: QdeckErrorCode.network,
-        provider: id,
-        message: '$accountLabel respondeu HTTP ${response.statusCode}.',
-      );
-    }
+    final httpError = httpStatusException(
+      statusCode: response.statusCode,
+      provider: id,
+      authExpiredMessage:
+          'Sessão do $accountLabel expirou. Abra o app e faça login.',
+      rateLimitMessage: 'Rate limit no endpoint de uso do $accountLabel.',
+      networkMessage: (status) => '$accountLabel respondeu HTTP $status.',
+      headers: response.headers,
+    );
+    if (httpError != null) throw httpError;
 
     final decoded = jsonDecode(response.body);
     if (decoded is! Map<String, dynamic>) {
@@ -387,14 +383,27 @@ class ClaudeProvider implements ProviderAdapter {
   Future<List<DoctorCheck>> doctor(ProviderContext ctx) async {
     final checks = <DoctorCheck>[];
     final creds = await _safeCreds(ctx);
+    final history = await _newestUsageFile(ctx);
+    final usage = history == null ? null : await _readDesktopUsage(history);
+    final desktopToken = await readClaudeDesktopToken(ctx);
+    // Agregação por provedor: CLI sem login mas Desktop com sessão válida é
+    // `warn` — o provedor funciona; `fail` fica para quando nenhuma
+    // superfície tem sessão.
     checks.add(
       DoctorCheck(
         provider: id,
         id: 'cli-credentials',
         label: 'Claude Code (CLI)',
-        status: creds == null ? DoctorStatus.fail : DoctorStatus.ok,
+        status: creds != null
+            ? DoctorStatus.ok
+            : desktopToken != null
+            ? DoctorStatus.warn
+            : DoctorStatus.fail,
         message: creds == null
-            ? 'Keychain/arquivo não encontrado.'
+            ? desktopToken != null
+                  ? 'Keychain/arquivo não encontrado; sessão do Desktop ok '
+                        '(só a superfície CLI está sem login).'
+                  : 'Keychain/arquivo não encontrado.'
             : 'accessToken presente; plano=${creds.subscriptionType ?? 'n/a'}.',
       ),
     );
@@ -420,9 +429,6 @@ class ClaudeProvider implements ProviderAdapter {
       );
     }
 
-    final history = await _newestUsageFile(ctx);
-    final usage = history == null ? null : await _readDesktopUsage(history);
-    final desktopToken = await readClaudeDesktopToken(ctx);
     checks.add(
       DoctorCheck(
         provider: id,
@@ -552,28 +558,7 @@ class ClaudeProvider implements ProviderAdapter {
           : raw;
       final accessToken =
           (oauth['accessToken'] ?? oauth['access_token'])?.toString() ?? '';
-      final expiresRaw = oauth['expiresAt'] ?? oauth['expires_at'];
-      DateTime? expiresAt;
-      if (expiresRaw is num) {
-        var ms = expiresRaw.toDouble();
-        if (ms < 10000000000) ms *= 1000;
-        expiresAt = DateTime.fromMillisecondsSinceEpoch(
-          ms.round(),
-          isUtc: true,
-        );
-      } else if (expiresRaw != null) {
-        final numeric = int.tryParse(expiresRaw.toString());
-        if (numeric != null) {
-          var ms = numeric.toDouble();
-          if (ms < 10000000000) ms *= 1000;
-          expiresAt = DateTime.fromMillisecondsSinceEpoch(
-            ms.round(),
-            isUtc: true,
-          );
-        } else {
-          expiresAt = parseDate(expiresRaw);
-        }
-      }
+      final expiresAt = parseDate(oauth['expiresAt'] ?? oauth['expires_at']);
       return _ClaudeCredentials(
         accessToken: accessToken,
         expiresAt: expiresAt,

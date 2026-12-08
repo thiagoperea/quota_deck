@@ -44,6 +44,97 @@ void main() {
     log: (_) {},
   );
 
+  ProviderContext isolatedContext() => ProviderContext(
+    paths: AppPaths(temp),
+    http: MockClient((_) async => http.Response('{}', 200)),
+    process: FakeProcessRunner(),
+    env: {
+      'HOME': temp.path,
+      'USERPROFILE': temp.path,
+      'APPDATA': temp.path,
+      'LOCALAPPDATA': temp.path,
+      'QDECK_CLAUDE_CREDS': creds.path,
+    },
+    now: () => DateTime.utc(2026, 11, 8, 12),
+    log: (_) {},
+  );
+
+  test(
+    'doctor: CLI sem credencial e sem Desktop reprova a superfície',
+    () async {
+      final checks = await const ClaudeProvider().doctor(isolatedContext());
+      final cli = checks.singleWhere((c) => c.id == 'cli-credentials');
+      expect(cli.status, DoctorStatus.fail);
+    },
+  );
+
+  test('doctor: CLI com credencial fica ok', () async {
+    await writeCreds(expiresAt: 1795000000000);
+    final checks = await const ClaudeProvider().doctor(isolatedContext());
+    final cli = checks.singleWhere((c) => c.id == 'cli-credentials');
+    expect(cli.status, DoctorStatus.ok);
+  });
+
+  group('mapeamento de status do endpoint OAuth', () {
+    ProviderContext ctxWith(http.Client client) => ProviderContext(
+      paths: AppPaths(temp),
+      http: client,
+      process: FakeProcessRunner(),
+      env: {
+        'HOME': temp.path,
+        'USERPROFILE': temp.path,
+        'APPDATA': temp.path,
+        'LOCALAPPDATA': temp.path,
+        'QDECK_CLAUDE_CREDS': creds.path,
+      },
+      now: () => DateTime.utc(2026, 11, 8, 12),
+      log: (_) {},
+    );
+
+    Future<Object> readStatus(
+      int status, {
+      Map<String, String>? headers,
+    }) async {
+      await writeCreds(expiresAt: 1795000000000);
+      try {
+        await const ClaudeProvider().read(
+          ctxWith(
+            MockClient(
+              (_) async =>
+                  http.Response('{}', status, headers: headers ?? const {}),
+            ),
+          ),
+        );
+        return const Object();
+      } catch (e) {
+        return e;
+      }
+    }
+
+    void expectCode(Object error, QdeckErrorCode code) {
+      expect(error, isA<QdeckException>());
+      expect((error as QdeckException).code, code);
+    }
+
+    test('401 vira authExpired', () async {
+      expectCode(await readStatus(401), QdeckErrorCode.authExpired);
+    });
+
+    test('429 vira rateLimited com retryAfterSeconds', () async {
+      final error = await readStatus(429, headers: {'retry-after': '90'});
+      expectCode(error, QdeckErrorCode.rateLimited);
+      expect((error as QdeckException).details?['retryAfterSeconds'], 90);
+    });
+
+    test('403 cai no genérico NETWORK (sem tratamento especial)', () async {
+      expectCode(await readStatus(403), QdeckErrorCode.network);
+    });
+
+    test('500 vira NETWORK', () async {
+      expectCode(await readStatus(500), QdeckErrorCode.network);
+    });
+  });
+
   test('reads oauth usage with extra_usage', () async {
     await writeCreds(expiresAt: 1795000000000); // futuro
     final fixture = File('test/fixtures/claude-oauth-usage.example.json')

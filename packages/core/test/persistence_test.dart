@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -181,6 +182,108 @@ void main() {
       ),
       isNull,
     );
+  });
+
+  test('config: load enxerga mudança de outra instância sem force', () async {
+    final file = File('${temp.path}/config.json');
+    final a = ConfigStore(file);
+    final b = ConfigStore(file);
+    await a.save(AppConfig.defaults().copyWith(theme: 'light'));
+    expect((await b.load()).theme, 'light');
+
+    await a.save(a.current.copyWith(theme: 'dark', refreshSeconds: 90));
+    final reloaded = await b.load();
+    expect(reloaded.theme, 'dark');
+    expect(reloaded.refreshSeconds, 90);
+  });
+
+  test('config: saves concorrentes são serializados, sem sobras', () async {
+    final file = File('${temp.path}/config.json');
+    final a = ConfigStore(file);
+    final b = ConfigStore(file);
+    await Future.wait([
+      a.save(AppConfig.defaults().copyWith(theme: 'light')),
+      b.save(AppConfig.defaults().copyWith(theme: 'dark')),
+    ]);
+    final reloaded = await ConfigStore(file).load();
+    expect(['light', 'dark'], contains(reloaded.theme));
+    final leftovers = temp
+        .listSync()
+        .where((e) => e.path.endsWith('.lock') || e.path.endsWith('.tmp'))
+        .toList();
+    expect(leftovers, isEmpty);
+  });
+
+  test('cache: duas instâncias mesclam entradas e backoffs no save', () async {
+    final file = File('${temp.path}/cache.json');
+    final a = SnapshotCache(file: file);
+    final b = SnapshotCache(file: file);
+    a.put(sampleSnapshot(used: 10));
+    await a.save();
+    await b.load();
+
+    b.put(sampleSnapshot(provider: ProviderId.codex, used: 33));
+    b.setBackoff(
+      ProviderId.codex,
+      DateTime.now().toUtc().add(const Duration(minutes: 30)),
+    );
+    await b.save();
+
+    // `a` nunca releu: sem o merge, este save apagaria o codex e o backoff.
+    a.put(sampleSnapshot(used: 11));
+    a.setBackoff(
+      ProviderId.opencode,
+      DateTime.now().toUtc().add(const Duration(minutes: 20)),
+    );
+    await a.save();
+
+    final reloaded = SnapshotCache(file: file);
+    await reloaded.load();
+    expect(
+      reloaded
+          .get(ProviderId.opencode, maxAge: const Duration(days: 1))
+          ?.windows
+          .first
+          .usedPercent,
+      11,
+    );
+    expect(
+      reloaded
+          .get(ProviderId.codex, maxAge: const Duration(days: 1))
+          ?.windows
+          .first
+          .usedPercent,
+      33,
+    );
+    expect(reloaded.backoffUntil(ProviderId.codex), isNotNull);
+    expect(reloaded.backoffUntil(ProviderId.opencode), isNotNull);
+    expect(await File('${file.path}.lock').exists(), isFalse);
+  });
+
+  test('lock: órfão velho é roubado; lock vivo estoura o prazo', () async {
+    final target = File('${temp.path}/cache.json');
+    final lockFile = File('${target.path}.lock');
+    await lockFile.writeAsString('orfa');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    final stolen = await acquireExclusiveLock(
+      target,
+      stealAfter: const Duration(milliseconds: 1),
+      waitTimeout: const Duration(seconds: 5),
+    );
+    await stolen.release();
+    expect(await lockFile.exists(), isFalse);
+
+    final held = await acquireExclusiveLock(target);
+    await expectLater(
+      acquireExclusiveLock(
+        target,
+        waitTimeout: const Duration(milliseconds: 150),
+      ),
+      throwsA(isA<TimeoutException>()),
+    );
+    await held.release();
+    expect(await lockFile.exists(), isFalse);
   });
 
   test('doctor expõe checagem de escrita do data dir', () async {

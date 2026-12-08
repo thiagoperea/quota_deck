@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
@@ -77,6 +78,8 @@ class _FakeAdapter implements ProviderAdapter {
   int calls = 0;
   bool fail = false;
   bool rateLimit = false;
+  int retryAfterSeconds = 120;
+  String? rateLimitRetryAt;
   Object? throwable;
 
   @override
@@ -91,11 +94,13 @@ class _FakeAdapter implements ProviderAdapter {
     calls++;
     if (throwable != null) throw throwable!;
     if (rateLimit) {
-      throw const QdeckException(
+      throw QdeckException(
         code: QdeckErrorCode.rateLimited,
         provider: ProviderId.opencode,
         message: 'slow down',
-        details: {'retryAfterSeconds': 120},
+        details: rateLimitRetryAt != null
+            ? {'retryAt': rateLimitRetryAt}
+            : {'retryAfterSeconds': retryAfterSeconds},
       );
     }
     if (fail) {
@@ -106,6 +111,62 @@ class _FakeAdapter implements ProviderAdapter {
       );
     }
     return sampleSnapshot(used: calls * 10.0);
+  }
+
+  @override
+  Future<List<DoctorCheck>> doctor(ProviderContext ctx) async => const [];
+}
+
+/// Leitura presa no [gate]: conta quantas vezes foi iniciada.
+class _GatedAdapter implements ProviderAdapter {
+  _GatedAdapter(
+    this.gate, {
+    this.providerId = ProviderId.opencode,
+    this.detectGate,
+  });
+
+  final Completer<void> gate;
+  final Completer<void>? detectGate;
+  final ProviderId providerId;
+  int reads = 0;
+  int detects = 0;
+
+  @override
+  ProviderId get id => providerId;
+
+  @override
+  Future<DetectionResult> detect(ProviderContext ctx) async {
+    detects++;
+    if (detectGate != null) await detectGate!.future;
+    return DetectionResult(provider: providerId, detected: true);
+  }
+
+  @override
+  Future<ProviderSnapshot> read(ProviderContext ctx) async {
+    reads++;
+    await gate.future;
+    return sampleSnapshot(provider: providerId, used: 42);
+  }
+
+  @override
+  Future<List<DoctorCheck>> doctor(ProviderContext ctx) async => const [];
+}
+
+/// Leitura que nunca volta; registra o cancelamento pelo token.
+class _CancelAwareAdapter implements ProviderAdapter {
+  bool cancelled = false;
+
+  @override
+  ProviderId get id => ProviderId.opencode;
+
+  @override
+  Future<DetectionResult> detect(ProviderContext ctx) async =>
+      const DetectionResult(provider: ProviderId.opencode, detected: true);
+
+  @override
+  Future<ProviderSnapshot> read(ProviderContext ctx) async {
+    ctx.cancellation.onCancel(() => cancelled = true);
+    return Completer<ProviderSnapshot>().future;
   }
 
   @override
@@ -211,6 +272,155 @@ void main() {
     expect(after.single.surfaces.single.location, contains('codex'));
   });
 
+  test(
+    'refresh(forceDetect: true) revalida sem precisar de detect()',
+    () async {
+      final runner = _FlakyWhichRunner();
+      final refreshable = DefaultQuotaService(
+        paths: AppPaths(temp),
+        cache: cache,
+        configStore: ConfigStore(File('${temp.path}/config.json')),
+        historyStore: null,
+        httpClient: MockClient((_) async => http.Response('{}', 200)),
+        processRunner: runner,
+        env: const {},
+        now: () => clock,
+        log: (_) {},
+        adapters: [_DiscoveryAdapter()],
+      );
+      addTearDown(refreshable.dispose);
+
+      final before = await refreshable.refresh();
+      expect(before.results.single.errors.first.code, 'NOT_INSTALLED');
+      expect(before.results.single.windows, isEmpty);
+
+      runner.installed = true;
+
+      // Refresh comum continua usando a detecção em cache (5 min).
+      final stillCached = await refreshable.refresh();
+      expect(stillCached.results.single.errors.first.code, 'NOT_INSTALLED');
+
+      final forced = await refreshable.refresh(forceDetect: true);
+      expect(forced.results.single.errors, isEmpty);
+      expect(forced.results.single.windows, isNotEmpty);
+    },
+  );
+
+  test('updateConfig normaliza antes de gravar', () async {
+    final saved = await service.updateConfig(
+      AppConfig(
+        providers: const {'opencode': true},
+        refreshSeconds: -5,
+        retentionDays: 0,
+        warningThreshold: 95,
+        criticalThreshold: 80,
+      ),
+    );
+    expect(saved.refreshSeconds, 0);
+    expect(saved.retentionDays, 1);
+    expect(saved.warningThreshold, 95);
+    expect(saved.criticalThreshold, 96);
+
+    final stored = await service.getConfig();
+    expect(stored.retentionDays, 1);
+    expect(stored.criticalThreshold, 96);
+  });
+
+  group('single-flight e cancelamento', () {
+    DefaultQuotaService gatedService(List<ProviderAdapter> adapters) {
+      final svc = DefaultQuotaService(
+        paths: AppPaths(temp),
+        cache: SnapshotCache(),
+        configStore: ConfigStore(File('${temp.path}/config2.json')),
+        historyStore: null,
+        httpClient: MockClient((_) async => http.Response('{}', 200)),
+        processRunner: FakeProcessRunner(),
+        env: const {},
+        now: () => clock,
+        log: (_) {},
+        adapters: adapters,
+      );
+      addTearDown(svc.dispose);
+      return svc;
+    }
+
+    test('snapshot concorrente idêntico faz uma leitura só', () async {
+      final gate = Completer<void>();
+      final gated = _GatedAdapter(gate);
+      final svc = gatedService([gated]);
+
+      final f1 = svc.snapshot(noCache: true);
+      final f2 = svc.snapshot(noCache: true);
+      final f3 = svc.refresh();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(gated.reads, 1);
+
+      gate.complete();
+      final results = await Future.wait([f1, f2, f3]);
+      expect(gated.reads, 1);
+      expect(gated.detects, 1);
+      expect(results.every((r) => identical(r, results.first)), isTrue);
+      expect(results.first.results.single.windows.single.usedPercent, 42);
+    });
+
+    test('provedores distintos concorrentes não se fundem', () async {
+      final gate = Completer<void>();
+      final a = _GatedAdapter(gate);
+      final b = _GatedAdapter(gate, providerId: ProviderId.codex);
+      final svc = gatedService([a, b]);
+
+      final f1 = svc.snapshot(providers: {ProviderId.opencode}, noCache: true);
+      final f2 = svc.snapshot(providers: {ProviderId.codex}, noCache: true);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(a.reads, 1);
+      expect(b.reads, 1);
+
+      gate.complete();
+      final results = await Future.wait([f1, f2]);
+      expect(results[0].results.single.provider, ProviderId.opencode);
+      expect(results[1].results.single.provider, ProviderId.codex);
+    });
+
+    test('detect concorrente compartilha a sondagem', () async {
+      final gate = Completer<void>();
+      final gated = _GatedAdapter(gate, detectGate: gate);
+      final svc = gatedService([gated]);
+
+      final f1 = svc.detect();
+      final f2 = svc.detect();
+      final f3 = svc.detect();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(gated.detects, 1);
+
+      gate.complete();
+      final results = await Future.wait([f1, f2, f3]);
+      expect(gated.detects, 1);
+      expect(results.first.single.detected, isTrue);
+    });
+
+    test('timeout externo cancela o token da leitura', () async {
+      final adapter = _CancelAwareAdapter();
+      final svc = DefaultQuotaService(
+        paths: AppPaths(temp),
+        cache: SnapshotCache(),
+        configStore: ConfigStore(File('${temp.path}/config2.json')),
+        historyStore: null,
+        httpClient: MockClient((_) async => http.Response('{}', 200)),
+        processRunner: FakeProcessRunner(),
+        env: const {},
+        now: () => clock,
+        log: (_) {},
+        adapters: [adapter],
+        providerBudget: const Duration(milliseconds: 100),
+      );
+      addTearDown(svc.dispose);
+
+      final result = await svc.snapshot(noCache: true);
+      expect(adapter.cancelled, isTrue);
+      expect(result.results.single.errors.first.code, 'NETWORK');
+    });
+  });
+
   test('429 aplica backoff e não chama o adapter durante o bloqueio', () async {
     adapter.rateLimit = true;
     final first = await service.snapshot();
@@ -226,6 +436,32 @@ void main() {
     final second = await service.refresh();
     expect(adapter.calls, 1);
     expect(second.results.first.errors.first.code, 'RATE_LIMITED');
+  });
+
+  test('Retry-After absurdo tem teto de 1h com jitter de ±20%', () async {
+    adapter.rateLimit = true;
+    adapter.retryAfterSeconds = 864000; // 10 dias
+    final result = await service.snapshot(noCache: true);
+    final info = result.results.single.errors.first;
+    expect(info.code, 'RATE_LIMITED');
+    final secs = info.details!['retryAfterSeconds'] as int;
+    expect(secs, allOf(greaterThanOrEqualTo(2880), lessThanOrEqualTo(4320)));
+    final until = cache.backoffUntil(ProviderId.opencode, now: clock)!;
+    expect(
+      until.difference(clock).inSeconds,
+      allOf(greaterThanOrEqualTo(2880), lessThanOrEqualTo(4320)),
+    );
+  });
+
+  test('Retry-After em HTTP-date usa o relógio injetado', () async {
+    adapter.rateLimit = true;
+    adapter.rateLimitRetryAt = formatDate(
+      clock.add(const Duration(seconds: 120)),
+    );
+    final result = await service.snapshot(noCache: true);
+    final info = result.results.single.errors.first;
+    final secs = info.details!['retryAfterSeconds'] as int;
+    expect(secs, allOf(greaterThanOrEqualTo(96), lessThanOrEqualTo(144)));
   });
 
   test('backoff expira e o próximo fetch volta a funcionar', () async {

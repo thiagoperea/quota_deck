@@ -136,14 +136,3 @@ String formatPercent(double value) {
   if (rounded == rounded.roundToDouble()) return rounded.toStringAsFixed(0);
   return rounded.toStringAsFixed(1).replaceAll('.', ',');
 }
-
-String shortEmail(String? email) {
-  if (email == null || email.isEmpty) return '';
-  final at = email.indexOf('@');
-  if (at <= 0) return email;
-  final user = email.substring(0, at);
-  final domain = email.substring(at + 1);
-  final dot = domain.lastIndexOf('.');
-  final tld = dot >= 0 ? domain.substring(dot) : '';
-  return '${user.length > 2 ? user.substring(0, 2) : user}***@${domain.isEmpty ? '' : domain[0]}***$tld';
-}

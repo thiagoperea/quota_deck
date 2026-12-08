@@ -14,7 +14,6 @@ enum QdeckErrorCode {
   network,
   rateLimited,
   schemaChanged,
-  clockSkew,
   unknown;
 
   String get wireName => switch (this) {
@@ -29,15 +28,13 @@ enum QdeckErrorCode {
     QdeckErrorCode.network => 'NETWORK',
     QdeckErrorCode.rateLimited => 'RATE_LIMITED',
     QdeckErrorCode.schemaChanged => 'SCHEMA_CHANGED',
-    QdeckErrorCode.clockSkew => 'CLOCK_SKEW',
     QdeckErrorCode.unknown => 'UNKNOWN',
   };
 
   bool get retryable =>
       this == QdeckErrorCode.network ||
       this == QdeckErrorCode.rateLimited ||
-      this == QdeckErrorCode.providerNotRunning ||
-      this == QdeckErrorCode.clockSkew;
+      this == QdeckErrorCode.providerNotRunning;
 }
 
 class QdeckException implements Exception {
@@ -88,6 +85,41 @@ int? retryAfterSecondsFromHeaders(Map<String, String> headers) {
   if (date == null) return null;
   final diff = date.toUtc().difference(DateTime.now().toUtc()).inSeconds;
   return diff < 0 ? 0 : diff;
+}
+
+/// Erro padrão dos endpoints de uso: 401 → authExpired, 429 →
+/// rateLimited (com Retry-After), demais não-200 → network. `null` no 200.
+/// Divergências de um provedor (403 do OpenCode, 404 do Antigravity) são
+/// tratadas antes da chamada, com a mensagem própria.
+QdeckException? httpStatusException({
+  required int statusCode,
+  required ProviderId provider,
+  required String authExpiredMessage,
+  required String rateLimitMessage,
+  required String Function(int statusCode) networkMessage,
+  Map<String, String> headers = const {},
+}) {
+  if (statusCode == 200) return null;
+  if (statusCode == 401) {
+    return QdeckException(
+      code: QdeckErrorCode.authExpired,
+      provider: provider,
+      message: authExpiredMessage,
+    );
+  }
+  if (statusCode == 429) {
+    return QdeckException(
+      code: QdeckErrorCode.rateLimited,
+      provider: provider,
+      message: rateLimitMessage,
+      details: rateLimitDetails(headers),
+    );
+  }
+  return QdeckException(
+    code: QdeckErrorCode.network,
+    provider: provider,
+    message: networkMessage(statusCode),
+  );
 }
 
 /// Detalhes padronizados para erros 429 consumidos pelo backoff do core.

@@ -342,14 +342,22 @@ class QdeckErrorInfo {
 
   static Map<String, dynamic> _redactDetails(Map<String, dynamic> details) => {
     for (final entry in details.entries)
-      entry.key: switch (entry.value) {
-        final String value => redact(value),
-        final List<dynamic> values => [
-          for (final item in values) item is String ? redact(item) : item,
-        ],
-        final Map<String, dynamic> nested => _redactDetails(nested),
-        final other => other,
-      },
+      // Chave sensível: o valor inteiro é segredo, seja ele string, lista ou
+      // mapa — `redact` sozinho só pega padrões (Bearer, sk-...) e deixava
+      // passar o token cru guardado sob a chave.
+      entry.key: isSensitiveKey(entry.key)
+          ? '<redacted>'
+          : _redactValue(entry.value),
+  };
+
+  static dynamic _redactValue(dynamic value) => switch (value) {
+    final String text => redact(text),
+    final Map<String, dynamic> nested => _redactDetails(nested),
+    final Map<dynamic, dynamic> nested => _redactDetails(
+      nested.map((key, item) => MapEntry(key.toString(), item)),
+    ),
+    final List<dynamic> items => [for (final item in items) _redactValue(item)],
+    final other => other,
   };
 }
 
@@ -797,8 +805,6 @@ class AppConfig {
   final int resetSoonMinutes;
   final String theme;
   final bool launchAtLogin;
-  final bool allowProbe;
-  final bool allowOAuthRefresh;
   final bool onboardingCompleted;
 
   /// Ordem dos provedores no painel. Vazio = ordem alfabética.
@@ -824,8 +830,6 @@ class AppConfig {
     this.resetSoonMinutes = 15,
     this.theme = 'system',
     this.launchAtLogin = false,
-    this.allowProbe = false,
-    this.allowOAuthRefresh = false,
     this.onboardingCompleted = false,
     this.providerOrder = const [],
     this.windowVisibility = const {},
@@ -857,57 +861,42 @@ class AppConfig {
         surfaces[entry.key.toString()] = _asBool(entry.value);
       }
     }
-    // Config pode vir editada à mão ou de uma versão futura; normalizar aqui
-    // evita prune apagando tudo e thresholds invertidos.
-    final refreshSeconds = _asInt(
-      json['refreshSeconds'],
-      defaults.refreshSeconds,
-    ).clamp(0, 86400);
-    final warningThreshold = _asInt(
-      json['warningThreshold'],
-      defaults.warningThreshold,
-    ).clamp(1, 99);
-    final criticalThreshold = _asInt(
-      json['criticalThreshold'],
-      defaults.criticalThreshold,
-    ).clamp(warningThreshold + 1, 100);
-    final theme = _normalizeTheme(json['theme']);
-
+    // Config pode vir editada à mão ou de uma versão futura; os valores são
+    // normalizados por normalized() ao final (evita prune apagando tudo e
+    // thresholds invertidos). Chaves desconhecidas (ex.: allowProbe de
+    // configs antigas) são simplesmente ignoradas.
     return AppConfig(
       schemaVersion: _asInt(json['schemaVersion'], 1),
       providers: providers,
       surfaces: surfaces,
-      refreshSeconds: refreshSeconds,
+      refreshSeconds: _asInt(json['refreshSeconds'], defaults.refreshSeconds),
       cacheTtlSeconds: _asInt(
         json['cacheTtlSeconds'],
         defaults.cacheTtlSeconds,
-      ).clamp(0, 86400),
+      ),
       historyEnabled: json['historyEnabled'] == null
           ? defaults.historyEnabled
           : _asBool(json['historyEnabled']),
-      retentionDays: _asInt(
-        json['retentionDays'],
-        defaults.retentionDays,
-      ).clamp(1, 3650),
+      retentionDays: _asInt(json['retentionDays'], defaults.retentionDays),
       notificationsEnabled: json['notificationsEnabled'] == null
           ? defaults.notificationsEnabled
           : _asBool(json['notificationsEnabled']),
-      warningThreshold: warningThreshold,
-      criticalThreshold: criticalThreshold,
+      warningThreshold: _asInt(
+        json['warningThreshold'],
+        defaults.warningThreshold,
+      ),
+      criticalThreshold: _asInt(
+        json['criticalThreshold'],
+        defaults.criticalThreshold,
+      ),
       resetSoonMinutes: _asInt(
         json['resetSoonMinutes'],
         defaults.resetSoonMinutes,
-      ).clamp(1, 1440),
-      theme: theme,
+      ),
+      theme: json['theme']?.toString() ?? defaults.theme,
       launchAtLogin: json['launchAtLogin'] == null
           ? defaults.launchAtLogin
           : _asBool(json['launchAtLogin']),
-      allowProbe: json['allowProbe'] == null
-          ? defaults.allowProbe
-          : _asBool(json['allowProbe']),
-      allowOAuthRefresh: json['allowOAuthRefresh'] == null
-          ? defaults.allowOAuthRefresh
-          : _asBool(json['allowOAuthRefresh']),
       onboardingCompleted: json['onboardingCompleted'] == null
           ? defaults.onboardingCompleted
           : _asBool(json['onboardingCompleted']),
@@ -916,7 +905,7 @@ class AppConfig {
       checkUpdates: json['checkUpdates'] == null
           ? defaults.checkUpdates
           : _asBool(json['checkUpdates']),
-    );
+    ).normalized();
   }
 
   Map<String, dynamic> toJson() => {
@@ -933,8 +922,6 @@ class AppConfig {
     'resetSoonMinutes': resetSoonMinutes,
     'theme': theme,
     'launchAtLogin': launchAtLogin,
-    'allowProbe': allowProbe,
-    'allowOAuthRefresh': allowOAuthRefresh,
     'onboardingCompleted': onboardingCompleted,
     'providerOrder': providerOrder,
     'windowVisibility': {
@@ -975,6 +962,34 @@ class AppConfig {
   AppConfig clearCustomization() =>
       copyWith(providerOrder: const [], windowVisibility: const {});
 
+  /// Devolve uma cópia com os valores numéricos/tema dentro do aceitável:
+  /// thresholds sempre ordenados e `retentionDays >= 1` (um 0 apagaria o
+  /// histórico inteiro no prune). É a única normalização — usada por
+  /// [fromJson], [copyWith] e pela gravação no serviço, para nenhum caminho
+  /// produzir uma config inválida.
+  AppConfig normalized() {
+    final warning = warningThreshold.clamp(1, 99);
+    return AppConfig(
+      schemaVersion: schemaVersion,
+      providers: providers,
+      surfaces: surfaces,
+      refreshSeconds: refreshSeconds.clamp(0, 86400),
+      cacheTtlSeconds: cacheTtlSeconds.clamp(0, 86400),
+      historyEnabled: historyEnabled,
+      retentionDays: retentionDays.clamp(1, 3650),
+      notificationsEnabled: notificationsEnabled,
+      warningThreshold: warning,
+      criticalThreshold: criticalThreshold.clamp(warning + 1, 100),
+      resetSoonMinutes: resetSoonMinutes.clamp(1, 1440),
+      theme: _normalizeTheme(theme),
+      launchAtLogin: launchAtLogin,
+      onboardingCompleted: onboardingCompleted,
+      providerOrder: providerOrder,
+      windowVisibility: windowVisibility,
+      checkUpdates: checkUpdates,
+    );
+  }
+
   AppConfig copyWith({
     Map<String, bool>? providers,
     Map<String, bool>? surfaces,
@@ -988,8 +1003,6 @@ class AppConfig {
     int? resetSoonMinutes,
     String? theme,
     bool? launchAtLogin,
-    bool? allowProbe,
-    bool? allowOAuthRefresh,
     bool? onboardingCompleted,
     List<String>? providerOrder,
     Map<String, WindowVisibility>? windowVisibility,
@@ -1008,13 +1021,11 @@ class AppConfig {
     resetSoonMinutes: resetSoonMinutes ?? this.resetSoonMinutes,
     theme: theme ?? this.theme,
     launchAtLogin: launchAtLogin ?? this.launchAtLogin,
-    allowProbe: allowProbe ?? this.allowProbe,
-    allowOAuthRefresh: allowOAuthRefresh ?? this.allowOAuthRefresh,
     onboardingCompleted: onboardingCompleted ?? this.onboardingCompleted,
     providerOrder: providerOrder ?? this.providerOrder,
     windowVisibility: windowVisibility ?? this.windowVisibility,
     checkUpdates: checkUpdates ?? this.checkUpdates,
-  );
+  ).normalized();
 }
 
 // ---------------------------------------------------------------------------

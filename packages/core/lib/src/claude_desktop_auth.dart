@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:quota_deck_models/quota_deck_models.dart';
 
 import 'paths.dart';
 import 'provider.dart';
@@ -26,11 +27,6 @@ class ClaudeDesktopToken {
   final String? subscriptionType;
   final Set<String> scopes;
   final String? accountId;
-
-  bool get isExpired {
-    final expires = expiresAt;
-    return expires != null && expires.isBefore(DateTime.now().toUtc());
-  }
 }
 
 /// Lê e decifra o token da sessão do Claude Desktop, se existir.
@@ -67,7 +63,7 @@ Future<ClaudeDesktopToken?> readClaudeDesktopToken(ProviderContext ctx) async {
       if (raw is! Map) continue;
       final token = (raw['token'] ?? raw['accessToken'])?.toString() ?? '';
       if (token.isEmpty) continue;
-      final expiresAt = _parseExpiry(raw['expiresAt']);
+      final expiresAt = parseDate(raw['expiresAt']);
       if (expiresAt != null && expiresAt.isBefore(now)) continue;
 
       final key = entry.key.toString();
@@ -151,20 +147,4 @@ String? _accountFromKey(String key) {
   final pipe = key.indexOf('|');
   if (pipe <= prefix.length) return null;
   return key.substring(prefix.length, pipe);
-}
-
-DateTime? _parseExpiry(dynamic raw) {
-  if (raw == null) return null;
-  if (raw is num) {
-    var ms = raw.toDouble();
-    if (ms < 10000000000) ms *= 1000;
-    return DateTime.fromMillisecondsSinceEpoch(ms.round(), isUtc: true);
-  }
-  final numeric = int.tryParse(raw.toString());
-  if (numeric != null) {
-    var ms = numeric.toDouble();
-    if (ms < 10000000000) ms *= 1000;
-    return DateTime.fromMillisecondsSinceEpoch(ms.round(), isUtc: true);
-  }
-  return DateTime.tryParse(raw.toString())?.toUtc();
 }

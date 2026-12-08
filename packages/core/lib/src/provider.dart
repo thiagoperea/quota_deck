@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:http/http.dart' as http_lib;
 import 'package:quota_deck_models/quota_deck_models.dart';
 
@@ -19,8 +21,12 @@ class ReadBudget {
 
   final Duration total;
   final Stopwatch _clock;
+  int _stepCount = 0;
 
-  /// Piso para não gerar timeout zero/negativo (que dispara na hora).
+  /// Piso só para a primeira etapa (não gerar timeout zero à toa). Nas
+  /// seguintes vale o restante cru — inclusive zero, que é o contrato:
+  /// orçamento acabado corta o fallback na hora em vez de lhe dar 250 ms
+  /// emprestados e estourar o teto externo.
   static const minimumStep = Duration(milliseconds: 250);
 
   Duration get elapsed => _clock.elapsed;
@@ -34,9 +40,60 @@ class ReadBudget {
 
   /// Timeout de uma etapa: o menor entre o teto da etapa e o restante.
   Duration step(Duration cap) {
+    final first = _stepCount++ == 0;
     final left = remaining;
     final value = cap < left ? cap : left;
-    return value < minimumStep ? minimumStep : value;
+    return first && value < minimumStep ? minimumStep : value;
+  }
+}
+
+/// Sinal de cancelamento de uma leitura individual.
+///
+/// O serviço cancela quando o timeout externo estoura: callbacks registrados
+/// com [onCancel] derrubam o recurso que o adapter abriu (cliente HTTP
+/// descartável, sessão do `codex app-server`) em vez de deixá-lo rodando até
+/// o timeout interno. Adapters também conferem [throwIfCancelled] entre
+/// etapas para não iniciar o fallback depois que o chamador desistiu.
+///
+/// Cancelar não interrompe um `await` em curso por si só — quem interrompe é
+/// o callback (fechar cliente/sessão faz o `await` lançar).
+class CancellationToken {
+  bool _cancelled = false;
+  final List<void Function()> _callbacks = [];
+
+  bool get isCancelled => _cancelled;
+
+  /// Registra [callback] para o cancelamento; se já cancelado, roda já.
+  void onCancel(void Function() callback) {
+    if (_cancelled) {
+      _run(callback);
+      return;
+    }
+    _callbacks.add(callback);
+  }
+
+  /// Cancela e roda os callbacks uma única vez, na ordem de registro.
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    final callbacks = List<void Function()>.of(_callbacks);
+    _callbacks.clear();
+    callbacks.forEach(_run);
+  }
+
+  static void _run(void Function() callback) {
+    try {
+      callback();
+    } catch (_) {
+      // Um recurso que falha ao fechar não pode impedir os demais.
+    }
+  }
+
+  /// Ponto de checagem entre etapas: cancelado ⇒ [TimeoutException].
+  void throwIfCancelled() {
+    if (_cancelled) {
+      throw TimeoutException('Leitura cancelada (tempo esgotado).');
+    }
   }
 }
 
@@ -69,6 +126,10 @@ class ProviderContext {
   final SystemDiscovery discovery;
   final ReadBudget budget;
 
+  /// Cancelamento desta leitura (um por leitura no serviço; contexto criado
+  /// direto em teste/ferramenta ganha um token novo, nunca cancelado).
+  final CancellationToken cancellation;
+
   ProviderContext({
     required this.paths,
     required this.http,
@@ -78,19 +139,28 @@ class ProviderContext {
     required this.log,
     SystemDiscovery? discovery,
     ReadBudget? budget,
+    CancellationToken? cancellation,
   }) : discovery = discovery ?? SystemDiscovery(process, env: env),
-       budget = budget ?? ReadBudget.unlimited();
+       budget = budget ?? ReadBudget.unlimited(),
+       cancellation = cancellation ?? CancellationToken();
 
   /// Mesmo contexto com outro orçamento (um por provedor e por leitura).
-  ProviderContext withBudget(ReadBudget budget) => ProviderContext(
+  /// [http]/[cancellation] podem ser trocados por leitura (cliente
+  /// descartável + token próprio); omitidos, os atuais são preservados.
+  ProviderContext withBudget(
+    ReadBudget budget, {
+    http_lib.Client? http,
+    CancellationToken? cancellation,
+  }) => ProviderContext(
     paths: paths,
-    http: http,
+    http: http ?? this.http,
     process: process,
     env: env,
     now: now,
     log: log,
     discovery: discovery,
     budget: budget,
+    cancellation: cancellation ?? this.cancellation,
   );
 
   /// Timeout de uma etapa respeitando o orçamento restante.

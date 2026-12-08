@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -11,6 +12,75 @@ final Random _tmpRandom = Random();
 File uniqueTempFile(File target) => File(
   '${target.path}.$pid.${_tmpRandom.nextInt(1 << 32).toRadixString(36)}.tmp',
 );
+
+/// `chmod` best-effort fora do Windows (arquivos com tokens/config locais).
+/// O histórico usa a variante síncrona porque abre o banco na inicialização.
+Future<void> chmodFile(FileSystemEntity entity, {String mode = '600'}) async {
+  if (Platform.isWindows) return;
+  try {
+    await Process.run('chmod', [mode, entity.path]);
+  } catch (_) {}
+}
+
+/// Lock exclusivo entre processos sobre `<alvo>.lock`, para serializar a
+/// sequência tmp→delete→rename de duas instâncias (app + CLI) salvando o
+/// mesmo arquivo ao mesmo tempo. Best-effort com prazo: lock órfão (processo
+/// que caiu no meio) é roubado depois de [stealAfter]; quem espera além de
+/// [waitTimeout] recebe [TimeoutException] em vez de sobrescrever às cegas.
+class ExclusiveFileLock {
+  ExclusiveFileLock._(this._file, this._token);
+
+  final File _file;
+  final String _token;
+
+  /// Remove o lock somente se ele ainda é o nosso (outro processo pode tê-lo
+  /// roubado depois do prazo — nesse caso não apagamos o lock dele).
+  Future<void> release() async {
+    try {
+      if (await _file.exists() &&
+          (await _file.readAsString()).trim() == _token) {
+        await _file.delete();
+      }
+    } catch (_) {}
+  }
+}
+
+Future<ExclusiveFileLock> acquireExclusiveLock(
+  File target, {
+  Duration stealAfter = const Duration(seconds: 10),
+  Duration waitTimeout = const Duration(seconds: 10),
+}) async {
+  await target.parent.create(recursive: true);
+  final lockFile = File('${target.path}.lock');
+  final token =
+      '$pid.${DateTime.now().microsecondsSinceEpoch}'
+      '.${_tmpRandom.nextInt(1 << 32).toRadixString(36)}';
+  final deadline = DateTime.now().add(waitTimeout);
+  while (true) {
+    try {
+      await lockFile.create(exclusive: true);
+      await lockFile.writeAsString(token, flush: true);
+      return ExclusiveFileLock._(lockFile, token);
+    } on FileSystemException {
+      // Já existe: roubável se ficou velho demais (dono morreu no meio).
+      try {
+        final stat = await lockFile.stat();
+        if (DateTime.now().difference(stat.modified) > stealAfter) {
+          await lockFile.delete();
+          continue;
+        }
+      } catch (_) {
+        continue;
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        throw TimeoutException(
+          'Tempo esgotado esperando o lock de ${target.path}.',
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+  }
+}
 
 class CacheEntry {
   final ProviderSnapshot snapshot;
@@ -49,12 +119,27 @@ class SnapshotCache {
   }
 
   bool _loadFile(File f) {
+    final parsed = _parseFile(f);
+    if (parsed == null) return false;
+    _entries
+      ..clear()
+      ..addAll(parsed.entries);
+    _backoff
+      ..clear()
+      ..addAll(parsed.backoff);
+    _dirty = false;
+    return true;
+  }
+
+  /// Lê um arquivo de cache sem tocar no estado (usado no merge do save).
+  ({Map<String, CacheEntry> entries, Map<String, DateTime> backoff})?
+  _parseFile(File f) {
     try {
       final raw = jsonDecode(f.readAsStringSync());
-      if (raw is! Map<String, dynamic>) return false;
+      if (raw is! Map<String, dynamic>) return null;
       final entries = raw['entries'];
-      if (entries is! Map) return false;
-      _entries.clear();
+      if (entries is! Map) return null;
+      final parsedEntries = <String, CacheEntry>{};
       for (final entry in entries.entries) {
         final item = entry.value;
         if (item is! Map) continue;
@@ -66,20 +151,46 @@ class SnapshotCache {
         final key = entry.key.toString().contains('|')
             ? entry.key.toString()
             : keyOf(decoded);
-        _entries[key] = CacheEntry(snapshot: decoded, cachedAt: cachedAt);
+        parsedEntries[key] = CacheEntry(snapshot: decoded, cachedAt: cachedAt);
       }
-      _backoff.clear();
+      final parsedBackoff = <String, DateTime>{};
       final backoff = raw['backoff'];
       if (backoff is Map) {
         for (final entry in backoff.entries) {
           final until = parseDate(entry.value);
-          if (until != null) _backoff[entry.key.toString()] = until;
+          if (until != null) {
+            parsedBackoff[entry.key.toString()] = _capBackoff(until);
+          }
         }
       }
-      _dirty = false;
-      return true;
+      return (entries: parsedEntries, backoff: parsedBackoff);
     } catch (_) {
-      return false;
+      return null;
+    }
+  }
+
+  /// Funde o que está no disco no estado em memória: por chave vale o
+  /// `cachedAt` mais novo; no backoff, o prazo mais distante. É o que impede
+  /// app e CLI (cada um com sua cópia) de apagarem as entradas um do outro.
+  void _mergeFromDisk(File f) {
+    final parsed = _parseFile(f);
+    if (parsed == null) return;
+    final touchedProviders = <ProviderId>{};
+    for (final entry in parsed.entries.entries) {
+      final current = _entries[entry.key];
+      if (current == null || entry.value.cachedAt.isAfter(current.cachedAt)) {
+        _entries[entry.key] = entry.value;
+        touchedProviders.add(entry.value.snapshot.provider);
+      }
+    }
+    for (final entry in parsed.backoff.entries) {
+      final current = _backoff[entry.key];
+      if (current == null || entry.value.isAfter(current)) {
+        _backoff[entry.key] = entry.value;
+      }
+    }
+    for (final provider in touchedProviders) {
+      _trim(provider);
     }
   }
 
@@ -152,8 +263,17 @@ class SnapshotCache {
     return until;
   }
 
+  /// Teto de backoff também aqui (barreira): nem valor vindo de arquivo
+  /// antigo pode silenciar um provedor por mais que isto.
+  static const maxBackoff = Duration(hours: 1);
+
+  DateTime _capBackoff(DateTime until) {
+    final ceiling = DateTime.now().toUtc().add(maxBackoff);
+    return until.toUtc().isAfter(ceiling) ? ceiling : until.toUtc();
+  }
+
   void setBackoff(ProviderId id, DateTime until) {
-    _backoff[id.wireName] = until.toUtc();
+    _backoff[id.wireName] = _capBackoff(until);
     _dirty = true;
   }
 
@@ -186,8 +306,12 @@ class SnapshotCache {
     final f = file;
     if (f == null || !_dirty) return;
     File? tmp;
+    ExclusiveFileLock? lock;
     try {
-      await f.parent.create(recursive: true);
+      lock = await acquireExclusiveLock(f);
+      // Outra instância pode ter gravado desde o nosso load/último save:
+      // funde o disco antes de montar o payload (sob o lock, sem corrida).
+      if (await f.exists()) _mergeFromDisk(f);
       final payload = {
         'schemaVersion': 2,
         'entries': {
@@ -206,11 +330,7 @@ class SnapshotCache {
       // não podem gravar/renomear o mesmo `.tmp`.
       tmp = uniqueTempFile(f);
       await tmp.writeAsString(jsonEncode(payload), flush: true);
-      if (!Platform.isWindows) {
-        try {
-          await Process.run('chmod', ['600', tmp.path]);
-        } catch (_) {}
-      }
+      await chmodFile(tmp);
       if (await f.exists()) {
         try {
           // Igual ao config: não sobrescrever um .bak bom com cache corrompido.
@@ -227,7 +347,10 @@ class SnapshotCache {
       try {
         if (tmp != null && tmp.existsSync()) tmp.deleteSync();
       } catch (_) {}
-      // Cache é descartável: falha não deve derrubar o painel.
+      // Cache é descartável: falha não deve derrubar o painel. Com o lock
+      // estourado o _dirty continua ligado e o próximo save tenta de novo.
+    } finally {
+      await lock?.release();
     }
   }
 

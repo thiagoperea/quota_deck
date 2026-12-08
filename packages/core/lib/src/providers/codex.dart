@@ -19,10 +19,7 @@ class CodexProvider implements ProviderAdapter {
   Future<DetectionResult> detect(ProviderContext ctx) async {
     final auth = AppPaths.codexAuth(env: ctx.env);
     final hasAuth = await auth.exists();
-    final binary = await ctx.discovery.firstBinary(const [
-      'codex',
-      'codex.cmd',
-    ]);
+    final binary = await _binaryPath(ctx);
     // Só o app (GUI) conta como Desktop: a CLI e o nosso próprio app-server
     // também se chamam `codex`.
     final running = await ctx.discovery.isDesktopRunning(const ['codex']);
@@ -31,7 +28,11 @@ class CodexProvider implements ProviderAdapter {
       'Codex',
       'OpenAI Codex',
     ]);
-    final desktopInstalled = appBundle || running;
+    // No Windows/Linux o diretório do app conta como instalação (mesma regra
+    // do Claude Desktop): sem isso, app fechado + CLI fora do PATH virava
+    // "não instalado" mesmo com auth.json válido e o fallback wham viável.
+    final desktopInstalled =
+        appBundle || running || (!Platform.isMacOS && desktopDir != null);
     return DetectionResult.fromSurfaces(
       provider: id,
       surfaces: [
@@ -57,7 +58,9 @@ class CodexProvider implements ProviderAdapter {
           installed: binary != null,
           authenticated: hasAuth,
           live: true,
-          location: binary,
+          location: binary == null
+              ? null
+              : AppPaths.maskPath(binary, env: ctx.env),
           reason: hasAuth
               ? 'CLI usa o mesmo auth.json.'
               : 'CLI detectada; auth.json ausente (pode estar no keyring).',
@@ -107,6 +110,9 @@ class CodexProvider implements ProviderAdapter {
         ctx.log('Codex app-server falhou (${e.runtimeType}); usando fallback.');
       }
     }
+    // Quem desistiu (timeout externo) não ganha um fallback: era o caminho
+    // que mantinha trabalho vivo depois do abandono.
+    ctx.cancellation.throwIfCancelled();
     return _readWham(ctx);
   }
 
@@ -165,8 +171,50 @@ class CodexProvider implements ProviderAdapter {
   Future<bool> _binaryAvailable(ProviderContext ctx) async =>
       await _binaryPath(ctx) != null;
 
-  Future<String?> _binaryPath(ProviderContext ctx) =>
-      ctx.discovery.firstBinary(const ['codex', 'codex.cmd']);
+  Future<String?> _binaryPath(ProviderContext ctx) async =>
+      await ctx.discovery.firstBinary(const ['codex', 'codex.cmd']) ??
+      _bundledBinary(ctx);
+
+  /// `codex.exe` embutido no Codex Desktop (Windows), fora do PATH:
+  /// `%LOCALAPPDATA%\OpenAI\Codex\bin\<hash-de-versão>\codex.exe`. Quando há
+  /// mais de uma versão, vale a mais recente.
+  String? _bundledBinary(ProviderContext ctx) {
+    final localAppData = ctx.env['LOCALAPPDATA'] ?? '';
+    if (localAppData.isEmpty) return null;
+    final roots = [
+      p.join(localAppData, 'OpenAI', 'Codex', 'bin'),
+      p.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin'),
+    ];
+    final names = Platform.isWindows
+        ? const ['codex.exe', 'codex.cmd', 'codex']
+        : const ['codex'];
+    String? best;
+    DateTime? bestAt;
+    for (final root in roots) {
+      final rootDir = Directory(root);
+      if (!rootDir.existsSync()) continue;
+      final dirs = <Directory>[rootDir];
+      try {
+        for (final entry in rootDir.listSync(followLinks: false)) {
+          if (entry is Directory) dirs.add(entry);
+        }
+      } catch (_) {
+        continue;
+      }
+      for (final dir in dirs) {
+        for (final name in names) {
+          final file = File(p.join(dir.path, name));
+          if (!file.existsSync()) continue;
+          final modified = file.statSync().modified;
+          if (bestAt == null || modified.isAfter(bestAt)) {
+            best = file.path;
+            bestAt = modified;
+          }
+        }
+      }
+    }
+    return best;
+  }
 
   /// Comando para iniciar o binário resolvido. No Windows, `.cmd`/`.bat` só
   /// rodam via `cmd /c`; `.exe` (ou caminho sem extensão em Unix) roda direto.
@@ -265,28 +313,16 @@ class CodexProvider implements ProviderAdapter {
         )
         .timeout(ctx.stepTimeout(StepTimeouts.http));
 
-    if (response.statusCode == 401) {
-      throw QdeckException(
-        code: QdeckErrorCode.authExpired,
-        provider: id,
-        message: 'Codex retornou 401. Abra o Codex para renovar o login.',
-      );
-    }
-    if (response.statusCode == 429) {
-      throw QdeckException(
-        code: QdeckErrorCode.rateLimited,
-        provider: id,
-        message: 'Rate limit no endpoint de uso do Codex.',
-        details: rateLimitDetails(response.headers),
-      );
-    }
-    if (response.statusCode != 200) {
-      throw QdeckException(
-        code: QdeckErrorCode.network,
-        provider: id,
-        message: 'Codex respondeu HTTP ${response.statusCode}.',
-      );
-    }
+    final httpError = httpStatusException(
+      statusCode: response.statusCode,
+      provider: id,
+      authExpiredMessage:
+          'Codex retornou 401. Abra o Codex para renovar o login.',
+      rateLimitMessage: 'Rate limit no endpoint de uso do Codex.',
+      networkMessage: (status) => 'Codex respondeu HTTP $status.',
+      headers: response.headers,
+    );
+    if (httpError != null) throw httpError;
 
     final decoded = jsonDecode(response.body);
     if (decoded is! Map<String, dynamic>) {
@@ -357,12 +393,12 @@ class CodexProvider implements ProviderAdapter {
     CreditsInfo? creditsInfo;
     if (credits is Map) {
       final resetCount = resetCredits is Map
-          ? _intOrNull(resetCredits['available_count'])
+          ? asIntOrNull(resetCredits['available_count'])
           : null;
       creditsInfo = CreditsInfo(
         hasCredits: credits['has_credits'] == true,
         unlimited: credits['unlimited'] == true,
-        balance: _doubleOrNull(credits['balance']),
+        balance: asDoubleOrNull(credits['balance']),
         note: resetCount == null ? null : '$resetCount créditos de reset',
       );
     }
@@ -404,6 +440,19 @@ class CodexProvider implements ProviderAdapter {
             if (!completer.isCompleted) completer.complete(decoded);
           }
         } catch (_) {}
+      });
+
+      // Cancelamento (timeout externo do serviço): derruba a sessão na hora
+      // e acorda quem espera a resposta, em vez de esperar o timeout da etapa
+      // com o processo vivo.
+      ctx.cancellation.onCancel(() {
+        if (!completer.isCompleted) {
+          completer.completeError(
+            TimeoutException('Codex app-server cancelado.'),
+          );
+        }
+        unawaited(sub.cancel());
+        unawaited(session.close());
       });
 
       session.writeLine(
@@ -513,7 +562,7 @@ class CodexProvider implements ProviderAdapter {
 
       final resetCredits = result['rateLimitResetCredits'];
       final resetCount = resetCredits is Map
-          ? _intOrNull(resetCredits['availableCount'])
+          ? asIntOrNull(resetCredits['availableCount'])
           : null;
 
       return ProviderSnapshot(
@@ -577,16 +626,6 @@ void markLimitedWindow(List<QuotaWindow> windows, {String? reachedType}) {
     if (windows[i].usedPercent > windows[worst].usedPercent) worst = i;
   }
   windows[worst] = windows[worst].copyWith(status: QuotaStatus.limited);
-}
-
-double? _doubleOrNull(dynamic value) {
-  if (value is num) return value.toDouble();
-  return double.tryParse(value?.toString() ?? '');
-}
-
-int? _intOrNull(dynamic value) {
-  if (value is num) return value.toInt();
-  return int.tryParse(value?.toString() ?? '');
 }
 
 class _CodexAuth {

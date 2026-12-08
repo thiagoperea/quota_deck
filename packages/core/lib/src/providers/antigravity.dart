@@ -402,10 +402,13 @@ class AntigravityProvider implements ProviderAdapter {
               body: body,
             )
             .timeout(ctx.stepTimeout(StepTimeouts.localRpc));
+        ctx.cancellation.throwIfCancelled();
         _checkStatus(response, meta);
         return response;
       } catch (e) {
         if (e is QdeckException) rethrow;
+        // Cancelado durante a tentativa: não abre a segunda porta.
+        ctx.cancellation.throwIfCancelled();
         ctx.log(
           'Antigravity: HTTP local falhou (${e.runtimeType}); tentando HTTPS.',
         );
@@ -417,6 +420,7 @@ class AntigravityProvider implements ProviderAdapter {
         ..badCertificateCallback = (cert, host, port) =>
             host == '127.0.0.1' || host == 'localhost';
       final client = IOClient(io);
+      ctx.cancellation.onCancel(client.close);
       try {
         final response = await client
             .post(
@@ -440,14 +444,6 @@ class AntigravityProvider implements ProviderAdapter {
   }
 
   void _checkStatus(http.Response response, _AntigravityHub meta) {
-    if (response.statusCode == 200) return;
-    if (response.statusCode == 401) {
-      throw QdeckException(
-        code: QdeckErrorCode.authExpired,
-        provider: id,
-        message: 'Antigravity rejeitou o CSRF local. Abra o app novamente.',
-      );
-    }
     if (response.statusCode == 404) {
       throw QdeckException(
         code: QdeckErrorCode.schemaChanged,
@@ -456,19 +452,16 @@ class AntigravityProvider implements ProviderAdapter {
             'RPC do Antigravity não encontrado (versão ${meta.version ?? '?'}).',
       );
     }
-    if (response.statusCode == 429) {
-      throw QdeckException(
-        code: QdeckErrorCode.rateLimited,
-        provider: id,
-        message: 'Rate limit no RPC local do Antigravity.',
-        details: rateLimitDetails(response.headers),
-      );
-    }
-    throw QdeckException(
-      code: QdeckErrorCode.network,
+    final httpError = httpStatusException(
+      statusCode: response.statusCode,
       provider: id,
-      message: 'Antigravity respondeu HTTP ${response.statusCode}.',
+      authExpiredMessage:
+          'Antigravity rejeitou o CSRF local. Abra o app novamente.',
+      rateLimitMessage: 'Rate limit no RPC local do Antigravity.',
+      networkMessage: (status) => 'Antigravity respondeu HTTP $status.',
+      headers: response.headers,
     );
+    if (httpError != null) throw httpError;
   }
 
   double? _remainingFraction(Map bucket) {
@@ -482,8 +475,13 @@ class AntigravityProvider implements ProviderAdapter {
         }
       }
     }
-    if (value is num) return value.toDouble().clamp(0.0, 1.0).toDouble();
-    return double.tryParse(value?.toString() ?? '')?.clamp(0.0, 1.0).toDouble();
+    // NaN/Infinity não são fração: virariam janela fantasma em 0%/100% em
+    // vez de serem ignorados como o bucket sem valor.
+    final parsed = value is num
+        ? value.toDouble()
+        : double.tryParse(value?.toString() ?? '');
+    if (parsed == null || !parsed.isFinite) return null;
+    return parsed.clamp(0.0, 1.0).toDouble();
   }
 }
 

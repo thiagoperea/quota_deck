@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:ffi/ffi.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:quota_deck_core/quota_deck_core.dart';
@@ -62,6 +64,80 @@ class _HangingDetectAdapter implements ProviderAdapter {
 
   @override
   Future<List<DoctorCheck>> doctor(ProviderContext ctx) async => const [];
+}
+
+final class _TestDataBlob extends Struct {
+  @Uint32()
+  external int cbData;
+  external Pointer<Uint8> pbData;
+}
+
+typedef _CryptProtectDataNative = Int32 Function(
+  Pointer<_TestDataBlob>,
+  Pointer<Void>,
+  Pointer<Void>,
+  Pointer<Void>,
+  Pointer<Void>,
+  Uint32,
+  Pointer<_TestDataBlob>,
+);
+typedef _CryptProtectDataDart = int Function(
+  Pointer<_TestDataBlob>,
+  Pointer<Void>,
+  Pointer<Void>,
+  Pointer<Void>,
+  Pointer<Void>,
+  int,
+  Pointer<_TestDataBlob>,
+);
+typedef _LocalFreeNative = Pointer<Void> Function(Pointer<Void>);
+typedef _LocalFreeDart = Pointer<Void> Function(Pointer<Void>);
+
+/// Protege bytes com o DPAPI do próprio Windows (só para o teste de
+/// round-trip do safeStorage).
+Uint8List _dpapiProtectForTest(Uint8List data) {
+  final crypt32 = DynamicLibrary.open('crypt32.dll');
+  final protect = crypt32
+      .lookupFunction<_CryptProtectDataNative, _CryptProtectDataDart>(
+        'CryptProtectData',
+      );
+  final kernel32 = DynamicLibrary.open('kernel32.dll');
+  final localFree = kernel32.lookupFunction<_LocalFreeNative, _LocalFreeDart>(
+    'LocalFree',
+  );
+  final getLastError = kernel32
+      .lookupFunction<Uint32 Function(), int Function()>('GetLastError');
+
+  final input = malloc.allocate<Uint8>(data.length);
+  input.asTypedList(data.length).setAll(0, data);
+  final blobIn = malloc<_TestDataBlob>();
+  final blobOut = malloc<_TestDataBlob>();
+  blobIn.ref
+    ..cbData = data.length
+    ..pbData = input;
+  blobOut.ref
+    ..cbData = 0
+    ..pbData = nullptr;
+  try {
+    final ok = protect(blobIn, nullptr, nullptr, nullptr, nullptr, 0, blobOut);
+    if (ok == 0 || blobOut.ref.pbData == nullptr) {
+      throw StateError(
+        'CryptProtectData falhou (ok=$ok cbData=${blobOut.ref.cbData} '
+        'pbData=${blobOut.ref.pbData.address} GetLastError=${getLastError()})',
+      );
+    }
+    return Uint8List.fromList(
+      blobOut.ref.pbData.asTypedList(blobOut.ref.cbData),
+    );
+  } finally {
+    if (blobOut.ref.pbData != nullptr) {
+      localFree(blobOut.ref.pbData.cast<Void>());
+    }
+    malloc
+      ..free(blobIn)
+      ..free(blobOut)
+      ..free(input);
+  }
 }
 
 class _FixedAdapter implements ProviderAdapter {
@@ -135,6 +211,45 @@ void main() {
       expect(spent.step(const Duration(seconds: 5)), ReadBudget.minimumStep);
       expect(spent.exhausted, isTrue);
     });
+
+    test(
+      'step seguinte não ganha piso: restante vale cru, inclusive zero',
+      () async {
+        final budget = ReadBudget(const Duration(milliseconds: 50));
+        // Primeiro step: piso de 250 ms mesmo com só ~50 ms restantes.
+        expect(budget.step(const Duration(seconds: 5)), ReadBudget.minimumStep);
+        // Segundo step: sem piso — devolve o restante real (~50 ms).
+        expect(
+          budget.step(const Duration(seconds: 5)),
+          lessThan(ReadBudget.minimumStep),
+        );
+
+        final spent = ReadBudget(Duration.zero);
+        spent.step(const Duration(seconds: 5));
+        expect(spent.step(const Duration(seconds: 5)), Duration.zero);
+      },
+    );
+
+    test(
+      'CancellationToken: callbacks rodam uma vez; tardio roda na hora',
+      () async {
+        final token = CancellationToken();
+        var calls = 0;
+        token.onCancel(() => calls++);
+        token.throwIfCancelled();
+        expect(calls, 0);
+
+        token.cancel();
+        token.cancel();
+        expect(calls, 1);
+        expect(token.isCancelled, isTrue);
+        expect(token.throwIfCancelled, throwsA(isA<TimeoutException>()));
+
+        var late = 0;
+        token.onCancel(() => late++);
+        expect(late, 1);
+      },
+    );
 
     test('fallback roda dentro do orçamento do serviço', () async {
       final adapter = _SlowFirstStepAdapter();
@@ -516,7 +631,181 @@ void main() {
       discovery.invalidate();
       expect(await discovery.isRunning(['codex']), isTrue);
     });
+
+    test(
+      'listagem que falha expira em failureTtl, não nos 5 min cheios',
+      () async {
+        var clock = DateTime.utc(2026, 11, 8, 12);
+        var fail = true;
+        final runner = ScriptedProcessRunner((exe, args) {
+          if (exe != 'tasklist' && exe != 'ps') return null;
+          if (fail) {
+            return const ProcessResultData(
+              exitCode: 1,
+              stdout: '',
+              stderr: 'boom',
+            );
+          }
+          return ProcessResultData(
+            exitCode: 0,
+            stdout: Platform.isWindows
+                ? '"codex.exe","1234","Console","1","1 K"\r\n'
+                : ' 1234 codex\n',
+            stderr: '',
+          );
+        });
+        final discovery = SystemDiscovery(runner, now: () => clock);
+
+        expect(await discovery.processTable(), isNull);
+        final callsAfterFail = runner.calls.length;
+
+        // Binário "instalado" logo depois: dentro do failureTtl continua o
+        // null em cache, sem nova sondagem.
+        fail = false;
+        expect(await discovery.processTable(), isNull);
+        expect(runner.calls.length, callsAfterFail);
+
+        clock = clock.add(
+          SystemDiscovery.failureTtl + const Duration(seconds: 1),
+        );
+        final table = await discovery.processTable();
+        expect(table, isNotNull);
+        expect(table!.single.name, 'codex');
+        expect(runner.calls.length, greaterThan(callsAfterFail));
+      },
+    );
+
+    test('which sem resultado expira em whichMissTtl', () async {
+      var clock = DateTime.utc(2026, 11, 8, 12);
+      var found = false;
+      final path = Platform.isWindows
+          ? r'C:\tools\codex.cmd'
+          : '/usr/local/bin/codex';
+      final runner = ScriptedProcessRunner((exe, args) {
+        if (exe != 'where' && exe != 'which') return null;
+        return found
+            ? ProcessResultData(exitCode: 0, stdout: '$path\n', stderr: '')
+            : const ProcessResultData(exitCode: 1, stdout: '', stderr: '');
+      });
+      final discovery = SystemDiscovery(runner, now: () => clock);
+
+      expect(await discovery.which('codex'), isNull);
+      found = true;
+      // Cache negativo ainda vale: sem nova sondagem, continua null.
+      expect(await discovery.which('codex'), isNull);
+
+      clock = clock.add(
+        SystemDiscovery.whichMissTtl + const Duration(seconds: 1),
+      );
+      expect(await discovery.which('codex'), contains('codex'));
+    });
   });
+
+  group('httpStatusException', () {
+    QdeckException? call(
+      int status, {
+      Map<String, String> headers = const {},
+    }) => httpStatusException(
+      statusCode: status,
+      provider: ProviderId.claude,
+      authExpiredMessage: 'auth',
+      rateLimitMessage: 'rl',
+      networkMessage: (s) => 'net $s',
+      headers: headers,
+    );
+
+    test('200 é null', () => expect(call(200), isNull));
+
+    test('401 vira authExpired com a mensagem do provedor', () {
+      final e = call(401)!;
+      expect(e.code, QdeckErrorCode.authExpired);
+      expect(e.message, 'auth');
+      expect(e.provider, ProviderId.claude);
+    });
+
+    test('429 vira rateLimited com Retry-After dos headers', () {
+      final e = call(429, headers: {'retry-after': '120'})!;
+      expect(e.code, QdeckErrorCode.rateLimited);
+      expect(e.details?['retryAfterSeconds'], 120);
+    });
+
+    test('500 vira network com a mensagem do provedor', () {
+      final e = call(500)!;
+      expect(e.code, QdeckErrorCode.network);
+      expect(e.message, 'net 500');
+    });
+  });
+
+  group('safeStorage (Windows DPAPI)', () {
+    test('round-trip: chave protegida por DPAPI decifra o blob v10', () async {
+      final key = List<int>.generate(32, (i) => (i * 7) % 256);
+      final protectedKey = _dpapiProtectForTest(Uint8List.fromList(key));
+      final localState = File('${temp.path}/Local State');
+      await localState.writeAsString(
+        jsonEncode({
+          'os_crypt': {
+            'encrypted_key': base64Encode([
+              0x44,
+              0x50,
+              0x41,
+              0x50,
+              0x49, // "DPAPI"
+              ...protectedKey,
+            ]),
+          },
+        }),
+      );
+      final nonce = List<int>.generate(12, (i) => i + 1);
+      final box = await AesGcm.with256bits().encrypt(
+        utf8.encode('token-de-teste'),
+        secretKey: SecretKey(key),
+        nonce: nonce,
+      );
+      final blob = Uint8List.fromList([
+        0x76,
+        0x31,
+        0x30, // "v10"
+        ...nonce,
+        ...box.cipherText,
+        ...box.mac.bytes,
+      ]);
+
+      final clear = await decryptElectronSafeStorage(
+        base64Encode(blob),
+        localStatePath: localState.path,
+      );
+      expect(utf8.decode(clear!), 'token-de-teste');
+    }, skip: Platform.isWindows ? false : 'DPAPI só existe no Windows');
+
+    test(
+      'blob inválido ou Local State ausente devolvem null sem lançar',
+      () async {
+        expect(
+          await decryptElectronSafeStorage(
+            base64Encode([1, 2, 3]),
+            localStatePath: '${temp.path}/nao-existe',
+          ),
+          isNull,
+        );
+        expect(
+          await decryptElectronSafeStorage(
+            base64Encode([0x76, 0x31, 0x30, ...List.filled(40, 7)]),
+            localStatePath: '${temp.path}/nao-existe',
+          ),
+          isNull,
+        );
+      },
+      skip: Platform.isWindows ? false : 'DPAPI só existe no Windows',
+    );
+  });
+
+  test('safeStorage no Linux retorna null (sem suporte)', () async {
+    final clear = await decryptElectronSafeStorage(
+      base64Encode([0x76, 0x31, 0x30, ...List.filled(32, 1)]),
+      localStatePath: '${temp.path}/Local State',
+    );
+    expect(clear, isNull);
+  }, skip: Platform.isLinux ? false : 'só Linux pelo caminho sem suporte');
 
   group('safeStorage (macOS) via ProcessRunner', () {
     setUp(resetMacSafeStorageCacheForTesting);

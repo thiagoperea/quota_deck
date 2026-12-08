@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -149,6 +150,136 @@ void main() {
     expect(snapshot.windows.first.usedPercent, 25);
     expect(snapshot.credits?.note, contains('2 créditos de reset'));
   });
+
+  test('detect encontra o codex embutido do Desktop fora do PATH', () async {
+    final sep = Platform.pathSeparator;
+    final binDir = Directory(
+      '${temp.path}${sep}LocalAppData${sep}OpenAI${sep}Codex${sep}bin${sep}abc123',
+    )..createSync(recursive: true);
+    // Ambos os nomes: .exe no Windows, puro nos demais.
+    File('${binDir.path}${sep}codex.exe').writeAsBytesSync(const [0]);
+    File('${binDir.path}${sep}codex').writeAsBytesSync(const [0]);
+    final ctx = ProviderContext(
+      paths: AppPaths(temp),
+      http: MockClient((_) async => http.Response('{}', 200)),
+      // PATH sem codex: where/which respondem not-found (default do fake).
+      process: FakeProcessRunner(),
+      env: {
+        'HOME': temp.path,
+        'LOCALAPPDATA': '${temp.path}${sep}LocalAppData',
+        'QDECK_CODEX_AUTH': auth.path,
+      },
+      now: () => DateTime.utc(2026, 11, 8, 12),
+      log: (_) {},
+    );
+
+    final detection = await const CodexProvider().detect(ctx);
+    final cliSurface = detection.surfaces.singleWhere(
+      (s) => s.surface == ProviderSurface.cli,
+    );
+    expect(cliSurface.installed, isTrue);
+    expect(cliSurface.location, contains('codex'));
+    expect(cliSurface.location, isNot(contains(temp.path)));
+    expect(cliSurface.location, startsWith('~'));
+  });
+
+  test('detect mascara o caminho do binário da CLI', () async {
+    final binPath =
+        '${temp.path}${Platform.pathSeparator}bin${Platform.pathSeparator}codex';
+    final process = FakeProcessRunner(
+      results: {
+        'where codex': ProcessResultData(
+          exitCode: 0,
+          stdout: '$binPath\n',
+          stderr: '',
+        ),
+        'which codex': ProcessResultData(
+          exitCode: 0,
+          stdout: '$binPath\n',
+          stderr: '',
+        ),
+      },
+    );
+    final ctx = ProviderContext(
+      paths: AppPaths(temp),
+      http: MockClient((_) async => http.Response('{}', 200)),
+      process: process,
+      env: {'HOME': temp.path, 'QDECK_CODEX_AUTH': auth.path},
+      now: () => DateTime.utc(2026, 11, 8, 12),
+      log: (_) {},
+    );
+
+    final detection = await const CodexProvider().detect(ctx);
+    final cli = detection.surfaces.singleWhere(
+      (s) => s.surface == ProviderSurface.cli,
+    );
+    expect(cli.location, contains('codex'));
+    expect(cli.location, isNot(contains(temp.path)));
+    expect(cli.location, startsWith('~'));
+  });
+
+  test(
+    'cancelamento derruba a sessão do app-server sem esperar o timeout',
+    () async {
+      // Sessão muda: nunca responde ao rateLimits/read.
+      final session = FakeProcessSession();
+      final process = FakeProcessRunner(
+        results: {
+          'where codex': const ProcessResultData(
+            exitCode: 0,
+            stdout: 'C:\\tools\\codex.cmd',
+            stderr: '',
+          ),
+          'where codex.cmd': const ProcessResultData(
+            exitCode: 0,
+            stdout: 'C:\\tools\\codex.cmd',
+            stderr: '',
+          ),
+          'which codex': const ProcessResultData(
+            exitCode: 0,
+            stdout: '/usr/local/bin/codex',
+            stderr: '',
+          ),
+          'which codex.cmd': const ProcessResultData(
+            exitCode: 0,
+            stdout: '/usr/local/bin/codex',
+            stderr: '',
+          ),
+        },
+        sessions: {
+          r'cmd /c C:\tools\codex.cmd app-server': session,
+          '/usr/local/bin/codex app-server': session,
+        },
+      );
+      final token = CancellationToken();
+      final ctx = ProviderContext(
+        paths: AppPaths(temp),
+        http: MockClient((_) async => http.Response('{}', 500)),
+        process: process,
+        env: {'QDECK_CODEX_AUTH': auth.path},
+        now: () => DateTime.utc(2026, 11, 8, 12),
+        log: (_) {},
+        cancellation: token,
+      );
+
+      final watch = Stopwatch()..start();
+      final reading = const CodexProvider().read(ctx);
+      for (var i = 0; i < 100 && session.written.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(session.written, isNotEmpty, reason: 'app-server deve iniciar');
+
+      token.cancel();
+      await expectLater(reading, throwsA(isA<TimeoutException>()));
+      expect(
+        watch.elapsed,
+        lessThan(const Duration(seconds: 2)),
+        reason: 'cancelar não pode esperar o timeout de 4s da etapa',
+      );
+      // A sessão foi fechada (exitCode completa no close do fake).
+      await session.exitCode.timeout(const Duration(seconds: 2));
+    },
+  );
 
   test('maps 401 to authExpired', () async {
     expect(

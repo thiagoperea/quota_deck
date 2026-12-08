@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:quota_deck_models/quota_deck_models.dart';
 import 'package:test/test.dart';
 
@@ -132,6 +134,117 @@ void main() {
       expect(decoded.providerRank(ProviderId.codex), 1);
       expect(decoded.providerRank(ProviderId.opencode), 999);
       expect(decoded.checkUpdates, isFalse);
+    });
+
+    test('copyWith normaliza valores extremos como o fromJson', () {
+      final config = AppConfig.defaults().copyWith(
+        refreshSeconds: -10,
+        cacheTtlSeconds: -1,
+        retentionDays: 0,
+        warningThreshold: 90,
+        criticalThreshold: 80,
+        resetSoonMinutes: 0,
+        theme: 'banana',
+      );
+      expect(config.refreshSeconds, 0);
+      expect(config.cacheTtlSeconds, 0);
+      // retentionDays 0 apagaria o histórico inteiro no prune.
+      expect(config.retentionDays, 1);
+      // Crítico nunca fica abaixo do aviso.
+      expect(config.warningThreshold, 90);
+      expect(config.criticalThreshold, 91);
+      expect(config.resetSoonMinutes, 1);
+      expect(config.theme, 'system');
+    });
+
+    test('copyWith preserva valores válidos e defaults', () {
+      final config = AppConfig.defaults().copyWith(
+        retentionDays: -5,
+        warningThreshold: 100,
+      );
+      expect(config.retentionDays, 1);
+      expect(config.warningThreshold, 99);
+      expect(config.criticalThreshold, 100);
+      expect(config.refreshSeconds, 60);
+    });
+
+    test('json legado com allowProbe/allowOAuthRefresh é ignorado', () {
+      final parsed = AppConfig.fromJson({
+        'allowProbe': true,
+        'allowOAuthRefresh': true,
+        'retentionDays': 7,
+      });
+      expect(parsed.retentionDays, 7);
+      expect(parsed.toJson(), isNot(contains('allowProbe')));
+      expect(parsed.toJson(), isNot(contains('allowOAuthRefresh')));
+    });
+  });
+
+  group('robustez de parse (comportamento atual pinado)', () {
+    Map<String, dynamic> snapshotJson() => {
+      'provider': 'codex',
+      'account': {'label': 'Codex'},
+      'windows': <dynamic>[
+        {
+          'id': 'primary-5h',
+          'label': '5h',
+          'kind': 'session',
+          'usedPercent': 10,
+          'remainingPercent': 90,
+          'status': 'ok',
+          'source': 'api',
+        },
+      ],
+      'source': 'test',
+      'fetchedAt': '2026-11-08T12:00:00.000Z',
+    };
+
+    test('provider desconhecido cai para opencode (comportamento atual)', () {
+      final json = snapshotJson()..['provider'] = 'banana';
+      expect(ProviderSnapshot.fromJson(json).provider, ProviderId.opencode);
+    });
+
+    test('itens não-mapa em windows são ignorados', () {
+      final json = snapshotJson();
+      (json['windows'] as List).addAll(['lixo', 42, null]);
+      final snapshot = ProviderSnapshot.fromJson(json);
+      expect(snapshot.windows, hasLength(1));
+      expect(snapshot.windows.single.id, 'primary-5h');
+    });
+
+    test('janela vazia vira defaults (pinado)', () {
+      final json = snapshotJson();
+      (json['windows']! as List<dynamic>).add(<String, dynamic>{});
+      final snapshot = ProviderSnapshot.fromJson(json);
+      expect(snapshot.windows, hasLength(2));
+      expect(snapshot.windows.last.id, '');
+      expect(snapshot.windows.last.usedPercent, 0);
+    });
+
+    test('parseDate aceita epoch em string (s e ms)', () {
+      expect(parseDate('1794163949'), parseDate(1794163949));
+      expect(parseDate('1794163949000'), parseDate(1794163949000));
+      expect(parseDate('1794163949')!.isUtc, isTrue);
+    });
+
+    test('details: segredo sob chave sensível e lista-de-mapas é redigido', () {
+      final info = QdeckErrorInfo(
+        code: 'X',
+        message: 'falhou',
+        details: {
+          'items': [
+            {'token': 'abc123secret'},
+          ],
+          'direct': {'access_token': 'xyz789secret'},
+          'note': 'Bearer abcdefghijklmnop',
+          'retryAfterSeconds': 120,
+        },
+      );
+      final encoded = jsonEncode(info.toJson());
+      expect(encoded, isNot(contains('abc123secret')));
+      expect(encoded, isNot(contains('xyz789secret')));
+      expect(encoded, isNot(contains('abcdefghijklmnop')));
+      expect(encoded, contains('"retryAfterSeconds":120'));
     });
   });
 

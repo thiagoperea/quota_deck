@@ -27,8 +27,12 @@ class FakeQuotaService implements QuotaService {
   /// `includeDisabled`.
   Set<ProviderId> disabledProviders = {};
 
-  /// Faz o snapshot lançar na N-ésima chamada (para encerrar o `watch`).
+  /// Faz o snapshot lançar da N-ésima chamada em diante;
+  /// `throwOnlyOnSnapshotCall` lança só naquela chamada (transitória de
+  /// `watch`); `throwEverySnapshot` lança em todas.
   int throwOnSnapshotCall = 0;
+  int throwOnlyOnSnapshotCall = 0;
+  bool throwEverySnapshot = false;
   int refreshCalls = 0;
   int doctorCalls = 0;
   int historyCalls = 0;
@@ -48,7 +52,10 @@ class FakeQuotaService implements QuotaService {
     bool includeDisabled = false,
   }) async {
     snapshotCalls++;
-    if (throwOnSnapshotCall > 0 && snapshotCalls >= throwOnSnapshotCall) {
+    if (throwEverySnapshot ||
+        (throwOnSnapshotCall > 0 && snapshotCalls >= throwOnSnapshotCall) ||
+        (throwOnlyOnSnapshotCall > 0 &&
+            snapshotCalls == throwOnlyOnSnapshotCall)) {
       throw const QdeckException(
         code: QdeckErrorCode.network,
         provider: ProviderId.opencode,
@@ -73,7 +80,10 @@ class FakeQuotaService implements QuotaService {
   }
 
   @override
-  Future<SnapshotEnvelope> refresh({ProviderId? provider}) async {
+  Future<SnapshotEnvelope> refresh({
+    ProviderId? provider,
+    bool forceDetect = false,
+  }) async {
     refreshCalls++;
     return envelope;
   }
@@ -232,6 +242,34 @@ void main() {
     );
   }
 
+  /// Roda o `watch` até [done] e encerra pelo sinal de stop (Ctrl+C).
+  Future<int> runWatchStopped({
+    required QdeckCli watcher,
+    required StreamController<void> stop,
+    required bool Function() done,
+    List<String> args = const ['watch', '--interval', '5'],
+  }) async {
+    final future = watcher.run(args);
+    while (!done()) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    stop.add(null);
+    return future.timeout(const Duration(seconds: 10));
+  }
+
+  QdeckCli watchCli(
+    StreamController<void> stop, {
+    bool terminal = false,
+    Map<String, String>? env,
+  }) => QdeckCli(
+    out: out,
+    err: err,
+    env: env ?? const {},
+    stdoutHasTerminal: terminal,
+    serviceFactory: factory.call,
+    stopSignal: stop.stream,
+  );
+
   test('version imprime a versão', () async {
     final code = await cli().run(['version']);
     expect(code, QdeckExitCode.ok);
@@ -298,11 +336,17 @@ void main() {
     expect(factory.lastTtl, isNull);
 
     err.clear();
-    expect(await cli().run(['statusline', '--ttl', 'x']), QdeckExitCode.usage);
+    out.clear();
+    // Uso inválido no statusline: imprime `!` e sai 0 sem --strict (a
+    // promessa é nunca quebrar a linha do prompt); com --strict, 64.
+    expect(await cli().run(['statusline', '--ttl', 'x']), QdeckExitCode.ok);
+    expect(out.toString().trim(), '!');
+    out.clear();
     expect(
-      await cli().run(['statusline', '--provider', 'nope']),
+      await cli().run(['statusline', '--provider', 'nope', '--strict']),
       QdeckExitCode.usage,
     );
+    expect(out.toString().trim(), '!');
   });
 
   test('statusline imprime linha compacta', () async {
@@ -431,16 +475,18 @@ void main() {
   });
 
   test(
-    'provider desabilitado avisa e retorna 5; include-disabled força',
+    'provider desabilitado avisa e sai noData; include-disabled força',
     () async {
       service.disabledProviders.add(ProviderId.codex);
       service.config = service.config.copyWith(
         providers: {...service.config.providers, 'codex': false},
       );
 
+      // Só o desabilitado foi pedido: o envelope volta vazio (noData) — o
+      // aviso no stderr diz o porquê e como forçar.
       expect(
         await cli().run(['show', '--provider', 'codex', '--no-color']),
-        QdeckExitCode.partial,
+        QdeckExitCode.noData,
       );
       expect(err.toString(), contains('desabilitado'));
       expect(err.toString(), contains('--include-disabled'));
@@ -463,30 +509,245 @@ void main() {
     },
   );
 
-  test('watch em pipe não escreve sequência de limpeza ANSI', () async {
-    service.throwOnSnapshotCall = 2;
-    final code = await cli().run(['watch', '--interval', '5']);
+  test('statusline com envelope vazio imprime ! (strict sai noData)', () async {
+    service.envelope = SnapshotEnvelope(
+      generatedAt: DateTime.utc(2026, 11, 8, 15),
+      results: const [],
+      errors: const [],
+    );
 
-    expect(code, QdeckExitCode.network);
-    expect(service.snapshotCalls, 2);
+    expect(await cli().run(['statusline']), QdeckExitCode.ok);
+    expect(out.toString().trim(), '!');
+
+    out.clear();
+    expect(await cli().run(['statusline', '--strict']), QdeckExitCode.noData);
+    expect(out.toString().trim(), '!');
+  });
+
+  test('statusline com opção inválida imprime ! e só strict sai 64', () async {
+    expect(
+      await cli().run(['statusline', '--provider', 'banana']),
+      QdeckExitCode.ok,
+    );
+    expect(out.toString().trim(), '!');
+    expect(err.toString(), contains('banana'));
+
+    out.clear();
+    expect(
+      await cli().run(['statusline', '--provider', 'banana', '--strict']),
+      QdeckExitCode.usage,
+    );
+    expect(out.toString().trim(), '!');
+  });
+
+  test('show com envelope vazio sai noData (humano e json)', () async {
+    service.envelope = SnapshotEnvelope(
+      generatedAt: DateTime.utc(2026, 11, 8, 15),
+      results: const [],
+      errors: const [],
+    );
+
+    expect(await cli().run(['show']), QdeckExitCode.noData);
+    expect(out.toString(), contains('Nenhum provedor'));
+
+    out.clear();
+    expect(await cli().run(['show', '--json']), QdeckExitCode.noData);
+    final decoded = jsonDecode(out.toString()) as Map<String, dynamic>;
+    expect(decoded['results'], isEmpty);
+  });
+
+  test('erro específico prevalece sobre provedor desabilitado', () async {
+    service.disabledProviders.add(ProviderId.codex);
+    service.config = service.config.copyWith(
+      providers: {...service.config.providers, 'codex': false},
+    );
+    service.envelope = SnapshotEnvelope(
+      generatedAt: DateTime.utc(2026, 11, 8, 15),
+      results: [
+        ProviderSnapshot(
+          provider: ProviderId.opencode,
+          account: const AccountInfo(label: 'OpenCode'),
+          windows: const [],
+          source: 'error',
+          fetchedAt: DateTime.utc(2026, 11, 8, 15),
+          errors: const [
+            QdeckErrorInfo(code: 'AUTH_EXPIRED', message: 'expirou'),
+          ],
+        ),
+      ],
+      errors: const [],
+    );
+
+    final code = await cli().run([
+      'show',
+      '--provider',
+      'codex,opencode',
+      '--no-color',
+    ]);
+    expect(code, QdeckExitCode.auth);
+    expect(err.toString(), contains('desabilitado'));
+  });
+
+  test('doctor sem nenhum check sai partial (json ok=false)', () async {
+    service.config = service.config.copyWith(
+      providers: const {
+        'opencode': false,
+        'antigravity': false,
+        'codex': false,
+        'claude': false,
+      },
+    );
+
+    final code = await cli().run(['doctor', '--json']);
+    expect(code, QdeckExitCode.partial);
+    final decoded = jsonDecode(out.toString()) as Map<String, dynamic>;
+    expect(decoded['ok'], isFalse);
+    expect(decoded['checks'], isEmpty);
+  });
+
+  test(
+    'show sanitiza rótulos e mostra erros globais junto dos locais',
+    () async {
+      final envelope = SnapshotEnvelope(
+        generatedAt: DateTime.utc(2026, 11, 8, 15),
+        results: [
+          ProviderSnapshot(
+            provider: ProviderId.opencode,
+            account: AccountInfo(label: 'user@example.com\n\x1b[2J'),
+            windows: [
+              QuotaWindow(
+                id: 'w',
+                label: '5h\nINJECTED',
+                kind: WindowKind.rolling,
+                usedPercent: 10,
+                remainingPercent: 90,
+                status: QuotaStatus.ok,
+                source: SourceKind.api,
+              ),
+            ],
+            source: 'test',
+            fetchedAt: DateTime.utc(2026, 11, 8, 15),
+            errors: [
+              QdeckErrorInfo(
+                code: 'NETWORK',
+                message: 'falhou Bearer abcdefghijklmnop',
+              ),
+            ],
+          ),
+        ],
+        errors: const [
+          QdeckErrorInfo(code: 'GLOBAL_ONLY', message: 'falha global'),
+        ],
+      );
+
+      final text = formatSnapshot(envelope);
+      // Nenhuma quebra de linha injetada vira linha própria da tabela.
+      expect(
+        text.split('\n').any((line) => line.trim() == 'INJECTED'),
+        isFalse,
+      );
+      expect(text, isNot(contains('\x1b[2J')));
+      expect(text, isNot(contains('user@example.com')));
+      expect(text, isNot(contains('abcdefghijklmnop')));
+      // Erro global aparece mesmo havendo erro por resultado.
+      expect(text, contains('GLOBAL_ONLY'));
+      expect(text, contains('NETWORK'));
+    },
+  );
+
+  test('history usa vírgula decimal como os percentuais', () async {
+    await cli().run([
+      'history',
+      '--provider',
+      'opencode',
+      '--window',
+      'rolling-5h',
+    ]);
+    expect(out.toString(), contains('10,0%/h'));
+    expect(out.toString(), contains('8,0 h'));
+  });
+
+  test('watch em pipe não escreve sequência de limpeza ANSI', () async {
+    final stop = StreamController<void>();
+    addTearDown(stop.close);
+    final code = await runWatchStopped(
+      watcher: watchCli(stop),
+      stop: stop,
+      done: () =>
+          service.snapshotCalls >= 1 && out.toString().contains('Atualiza'),
+    );
+
+    expect(code, QdeckExitCode.ok);
+    expect(service.snapshotCalls, 1);
     expect(out.toString(), isNot(contains('\x1b[2J')));
     expect(out.toString(), contains('Atualiza a cada 5s'));
   });
 
   test('watch --no-clear não limpa a tela nem em terminal', () async {
-    service.throwOnSnapshotCall = 2;
-    final code = await cli(terminal: true)
-        .run(['watch', '--interval', '5', '--no-clear']);
+    final stop = StreamController<void>();
+    addTearDown(stop.close);
+    final code = await runWatchStopped(
+      watcher: watchCli(stop, terminal: true),
+      stop: stop,
+      done: () => out.toString().contains('Atualiza'),
+      args: const ['watch', '--interval', '5', '--no-clear'],
+    );
 
-    expect(code, QdeckExitCode.network);
+    expect(code, QdeckExitCode.ok);
     expect(out.toString(), isNot(contains('\x1b[2J')));
   });
 
   test('watch em terminal limpa a tela entre ciclos', () async {
-    service.throwOnSnapshotCall = 2;
-    // O clear sai antes do snapshot; a falha encerra o laço no 2º ciclo.
-    await cli(terminal: true).run(['watch', '--interval', '5']);
+    final stop = StreamController<void>();
+    addTearDown(stop.close);
+    await runWatchStopped(
+      watcher: watchCli(stop, terminal: true),
+      stop: stop,
+      done: () => out.toString().contains('\x1b[2J'),
+    );
     expect(out.toString(), contains('\x1b[2J'));
+  });
+
+  test('watch com NO_COLOR não limpa a tela nem em terminal', () async {
+    final stop = StreamController<void>();
+    addTearDown(stop.close);
+    await runWatchStopped(
+      watcher: watchCli(stop, terminal: true, env: const {'NO_COLOR': '1'}),
+      stop: stop,
+      done: () => out.toString().contains('Atualiza'),
+    );
+    expect(out.toString(), isNot(contains('\x1b[2J')));
+    expect(out.toString(), isNot(contains('\x1b[')));
+  });
+
+  test('watch sobrevive a falha transitória e sai ok', () async {
+    service.throwOnlyOnSnapshotCall = 2;
+    final stop = StreamController<void>();
+    addTearDown(stop.close);
+    final code = await runWatchStopped(
+      watcher: watchCli(stop),
+      stop: stop,
+      done: () =>
+          service.snapshotCalls >= 3 &&
+          err.toString().contains('Falha ao atualizar'),
+    );
+
+    expect(code, QdeckExitCode.ok);
+    expect(err.toString(), contains('Falha ao atualizar'));
+    expect(out.toString(), contains('Atualiza a cada 5s'));
+  });
+
+  test('watch só com falhas sai partial', () async {
+    service.throwEverySnapshot = true;
+    final stop = StreamController<void>();
+    addTearDown(stop.close);
+    final code = await runWatchStopped(
+      watcher: watchCli(stop),
+      stop: stop,
+      done: () => err.toString().contains('Falha ao atualizar'),
+    );
+
+    expect(code, QdeckExitCode.partial);
   });
 
   test(

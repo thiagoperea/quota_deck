@@ -166,8 +166,13 @@ class QdeckCli {
           } else {
             out.writeln(formatSnapshot(envelope, color: color));
           }
+          // Envelope vazio é "sem dado", não sucesso: script precisa
+          // distinguir "nada monitorado" de "tudo ok".
+          if (envelope.results.isEmpty) return QdeckExitCode.noData;
           final code = exitCodeForEnvelope(envelope);
-          if (missing.isNotEmpty && !includeDisabled) {
+          // Desligado só rebaixa quem estaria ok; erro específico
+          // (auth/rede/rate-limit) continua prevalecendo.
+          if (missing.isNotEmpty && !includeDisabled && code == 0) {
             return QdeckExitCode.partial;
           }
           return code;
@@ -192,11 +197,14 @@ class QdeckCli {
         final failures = checks.any(
           (check) => check.status == DoctorStatus.fail,
         );
+        // Warn não reprova (é informativo), mas nenhum check rodado não é
+        // "diagnóstico ok": tratá-lo como sucesso calaria a ausência total.
+        final nothingChecked = checks.isEmpty;
         if (command['json'] == true) {
           out.writeln(
             const JsonEncoder.withIndent('  ').convert({
               'checks': [for (final check in checks) check.toJson()],
-              'ok': !failures,
+              'ok': !failures && !nothingChecked,
             }),
           );
         } else {
@@ -207,7 +215,8 @@ class QdeckCli {
             ),
           );
         }
-        return failures ? QdeckExitCode.doctorFailed : QdeckExitCode.ok;
+        if (failures) return QdeckExitCode.doctorFailed;
+        return nothingChecked ? QdeckExitCode.partial : QdeckExitCode.ok;
       },
     );
   }
@@ -295,8 +304,8 @@ class QdeckCli {
       final providers = _parseProviders(command['provider'] as List<String>);
       final color = _useColor(noColor: command['no-color'] == true);
       // Limpar a tela só faz sentido num terminal; em pipe isso injeta ANSI no
-      // log e quebra `qdeck watch | grep`.
-      final clearScreen = stdoutHasTerminal && command['no-clear'] != true;
+      // log e quebra `qdeck watch | grep`. `color` já embute TTY + NO_COLOR.
+      final clearScreen = color && command['no-clear'] != true;
 
       return await _withService(
         _paths(root),
@@ -330,20 +339,36 @@ class QdeckCli {
 
           try {
             var first = true;
+            var sawSuccess = false;
             while (!stop.isCompleted) {
-              final envelope = await service.snapshot(
-                providers: providers,
-                noCache: true,
-              );
-              if (stop.isCompleted) break;
-              if (clearScreen) {
-                out.writeln('\x1b[2J\x1b[H');
-              } else if (!first) {
-                out.writeln();
+              SnapshotEnvelope? envelope;
+              try {
+                envelope = await service.snapshot(
+                  providers: providers,
+                  noCache: true,
+                );
+                sawSuccess = true;
+              } catch (e) {
+                // Transitória não derruba o watch: avisa no stderr (redigido),
+                // mantém o último quadro bom na tela e segue o ciclo.
+                err.writeln(
+                  'Falha ao atualizar (${e.runtimeType}): '
+                  '${redact(e.toString())}',
+                );
               }
-              first = false;
-              out.writeln(formatSnapshot(envelope, color: color));
-              out.writeln('\nAtualiza a cada ${interval}s · Ctrl+C para sair');
+              if (stop.isCompleted) break;
+              if (envelope != null) {
+                if (clearScreen) {
+                  out.writeln('\x1b[2J\x1b[H');
+                } else if (!first) {
+                  out.writeln();
+                }
+                first = false;
+                out.writeln(formatSnapshot(envelope, color: color));
+                out.writeln(
+                  '\nAtualiza a cada ${interval}s · Ctrl+C para sair',
+                );
+              }
               final tick = Completer<void>();
               final handle = Timer(Duration(seconds: interval), () {
                 if (!tick.isCompleted) tick.complete();
@@ -351,7 +376,9 @@ class QdeckCli {
               await Future.any([tick.future, stop.future]);
               handle.cancel();
             }
-            return QdeckExitCode.ok;
+            // Ctrl+C depois de ao menos um ciclo bom é saída normal; sessão
+            // que só falhou é parcial, não ok.
+            return sawSuccess ? QdeckExitCode.ok : QdeckExitCode.partial;
           } finally {
             for (final subscription in subscriptions) {
               await subscription.cancel();
@@ -388,12 +415,18 @@ class QdeckCli {
             noCache: noCache,
           );
           out.writeln(formatStatusline(envelope));
-          return strict ? exitCodeForEnvelope(envelope) : QdeckExitCode.ok;
+          if (!strict) return QdeckExitCode.ok;
+          return envelope.results.isEmpty
+              ? QdeckExitCode.noData
+              : exitCodeForEnvelope(envelope);
         },
       );
     } on FormatException catch (error) {
       err.writeln(error.message);
-      return QdeckExitCode.usage;
+      // A promessa do statusline é "sempre sai a linha": uso inválido também
+      // imprime o glifo de erro — só o código reflete o modo strict.
+      out.writeln('!');
+      return strict ? QdeckExitCode.usage : QdeckExitCode.ok;
     }
   }
 

@@ -18,6 +18,12 @@ class RunningProcess {
   final String? path;
 }
 
+class _WhichEntry {
+  String? value;
+  DateTime? settledAt;
+  Future<String?>? inFlight;
+}
+
 /// Sondas locais baratas (sem rede) para descobrir o que está instalado.
 class SystemDiscovery {
   SystemDiscovery(this.process, {this.env, this.now});
@@ -28,7 +34,24 @@ class SystemDiscovery {
 
   Future<List<RunningProcess>?>? _table;
   DateTime? _tableAt;
-  final Map<String, Future<String?>> _which = {};
+
+  /// A última listagem falhou (`null`): ela expira rápido (ver [failureTtl])
+  /// em vez de valer o `ttl` cheio — `tasklist`/`ps` falho não pode fazer o
+  /// app nascer/fechar invisível por 5 minutos.
+  bool _tableIsFailure = false;
+
+  /// Quanto tempo uma falha de sondagem fica em cache.
+  static const failureTtl = Duration(seconds: 10);
+
+  /// Quanto tempo um `which` sem resultado fica em cache (quem instalou o
+  /// binário depois do start o vê assim que este prazo passa, sem precisar
+  /// de "Verificar agora").
+  static const whichMissTtl = Duration(seconds: 15);
+
+  /// Quanto tempo um `which` com resultado fica em cache.
+  static const whichHitTtl = Duration(minutes: 5);
+
+  final Map<String, _WhichEntry> _which = {};
   final Map<int, String?> _paths = {};
 
   /// Esquece tudo que foi descoberto: usado pelo "Verificar agora", que
@@ -36,6 +59,7 @@ class SystemDiscovery {
   void invalidate() {
     _table = null;
     _tableAt = null;
+    _tableIsFailure = false;
     _which.clear();
     _paths.clear();
   }
@@ -49,12 +73,21 @@ class SystemDiscovery {
     final current = _table;
     if (current != null &&
         _tableAt != null &&
-        clock.difference(_tableAt!) <= ttl) {
+        clock.difference(_tableAt!) <= (_tableIsFailure ? failureTtl : ttl)) {
       return current;
     }
     _tableAt = clock;
+    _tableIsFailure = false;
     _paths.clear();
-    return _table = _listTable().catchError((_) => null);
+    return _table = _listTable()
+        .then((result) {
+          _tableIsFailure = result == null;
+          return result;
+        })
+        .catchError((_) {
+          _tableIsFailure = true;
+          return null;
+        });
   }
 
   Future<List<RunningProcess>?> _listTable() async {
@@ -132,17 +165,6 @@ class SystemDiscovery {
       if (proc == needle || proc.startsWith('$needle.')) return true;
     }
     return false;
-  }
-
-  /// Compatibilidade: nomes dos processos em execução (sem os nossos filhos).
-  Future<Set<String>> runningProcesses({
-    Duration ttl = const Duration(minutes: 5),
-  }) async {
-    final table = await processTable(ttl: ttl) ?? const <RunningProcess>[];
-    return {
-      for (final proc in table)
-        if (!_isOwn(proc.pid)) proc.name,
-    };
   }
 
   /// Algum processo com esses nomes, ignorando os que o QuotaDeck iniciou.
@@ -284,7 +306,34 @@ class SystemDiscovery {
     return false;
   }
 
-  Future<String?> which(String name) => _which[name] ??= _whichImpl(name);
+  Future<String?> which(String name) {
+    final entry = _which[name];
+    if (entry != null) {
+      final inFlight = entry.inFlight;
+      if (inFlight != null) return inFlight;
+      final clock = now?.call() ?? DateTime.now();
+      final ttl = entry.value == null ? whichMissTtl : whichHitTtl;
+      if (clock.difference(entry.settledAt!) <= ttl) {
+        return Future<String?>.value(entry.value);
+      }
+    }
+    final fresh = _WhichEntry();
+    _which[name] = fresh;
+    fresh.inFlight = _whichImpl(name)
+        .then((value) {
+          fresh.value = value;
+          fresh.settledAt = now?.call() ?? DateTime.now();
+          fresh.inFlight = null;
+          return value;
+        })
+        .catchError((_) {
+          fresh.value = null;
+          fresh.settledAt = now?.call() ?? DateTime.now();
+          fresh.inFlight = null;
+          return null;
+        });
+    return fresh.inFlight!;
+  }
 
   Future<String?> _whichImpl(String name) async {
     try {

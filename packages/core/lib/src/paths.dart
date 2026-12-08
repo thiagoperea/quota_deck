@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'cache.dart' show chmodFile;
+
 class AppPaths {
   final Directory dataDir;
 
@@ -50,11 +52,7 @@ class AppPaths {
     if (!await dataDir.exists()) {
       await dataDir.create(recursive: true);
     }
-    if (!Platform.isWindows) {
-      try {
-        await Process.run('chmod', ['700', dataDir.path]);
-      } catch (_) {}
-    }
+    await chmodFile(dataDir, mode: '700');
   }
 
   String get maskedDataDir => maskPath(dataDir.path);
@@ -157,12 +155,6 @@ class AppPaths {
     final e = env ?? Platform.environment;
     final home = e['HOME'] ?? e['USERPROFILE'] ?? '';
     return Directory(p.join(home, '.gemini', 'antigravity', 'daemon'));
-  }
-
-  static File antigravityToken({Map<String, String>? env}) {
-    final e = env ?? Platform.environment;
-    final home = e['HOME'] ?? e['USERPROFILE'] ?? '';
-    return File(p.join(home, '.gemini', 'jetski-standalone-oauth-token'));
   }
 
   /// Diretórios de dados do Claude Desktop (Electron/MSIX).

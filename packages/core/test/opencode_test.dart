@@ -107,6 +107,65 @@ void main() {
     expect(result.detected, isTrue);
   });
 
+  test('valor ilegível vira credentialUnreadable, não authMissing', () async {
+    final database = sqlite3.open(db.path);
+    database.execute(
+      "UPDATE credential SET value = 'isto-nao-e-json' "
+      "WHERE integration_id = 'opencode-go'",
+    );
+    database.close();
+
+    await expectLater(
+      () => const OpenCodeProvider().read(
+        context(MockClient((_) async => http.Response('{}', 200))),
+      ),
+      throwsA(
+        isA<QdeckException>().having(
+          (e) => e.code,
+          'code',
+          QdeckErrorCode.credentialUnreadable,
+        ),
+      ),
+    );
+  });
+
+  test('maps 403 to noSubscription', () async {
+    await expectLater(
+      () => const OpenCodeProvider().read(
+        context(MockClient((_) async => http.Response('{}', 403))),
+      ),
+      throwsA(
+        isA<QdeckException>().having(
+          (e) => e.code,
+          'code',
+          QdeckErrorCode.noSubscription,
+        ),
+      ),
+    );
+  });
+
+  test('maps 429 to rateLimited com Retry-After', () async {
+    await expectLater(
+      () => const OpenCodeProvider().read(
+        context(
+          MockClient(
+            (_) async =>
+                http.Response('{}', 429, headers: {'retry-after': '120'}),
+          ),
+        ),
+      ),
+      throwsA(
+        isA<QdeckException>()
+            .having((e) => e.code, 'code', QdeckErrorCode.rateLimited)
+            .having(
+              (e) => e.details?['retryAfterSeconds'],
+              'retryAfterSeconds',
+              120,
+            ),
+      ),
+    );
+  });
+
   test('maps 401 to authExpired', () async {
     final provider = const OpenCodeProvider();
     expect(

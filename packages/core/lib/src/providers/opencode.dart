@@ -66,7 +66,9 @@ class OpenCodeProvider implements ProviderAdapter {
           authenticated: cred != null,
           live: true,
           version: version,
-          location: cliBinary,
+          location: cliBinary == null
+              ? null
+              : AppPaths.maskPath(cliBinary, env: ctx.env),
           account: seenAccount == null ? null : maskEmail(seenAccount),
           reason: cred == null
               ? 'CLI detectada; mesmo banco do desktop sem credencial ativa.'
@@ -126,13 +128,6 @@ class OpenCodeProvider implements ProviderAdapter {
         .get(Uri.parse('https://opencode.ai/zen/go/v1/usage'), headers: headers)
         .timeout(ctx.stepTimeout(StepTimeouts.http));
 
-    if (response.statusCode == 401) {
-      throw QdeckException(
-        code: QdeckErrorCode.authExpired,
-        provider: id,
-        message: 'OpenCode rejeitou a credencial. Reautentique no app ou CLI.',
-      );
-    }
     if (response.statusCode == 403) {
       throw QdeckException(
         code: QdeckErrorCode.noSubscription,
@@ -140,21 +135,16 @@ class OpenCodeProvider implements ProviderAdapter {
         message: 'Workspace sem assinatura OpenCode Go.',
       );
     }
-    if (response.statusCode == 429) {
-      throw QdeckException(
-        code: QdeckErrorCode.rateLimited,
-        provider: id,
-        message: 'Rate limit no endpoint de uso do OpenCode.',
-        details: rateLimitDetails(response.headers),
-      );
-    }
-    if (response.statusCode != 200) {
-      throw QdeckException(
-        code: QdeckErrorCode.network,
-        provider: id,
-        message: 'OpenCode respondeu HTTP ${response.statusCode}.',
-      );
-    }
+    final httpError = httpStatusException(
+      statusCode: response.statusCode,
+      provider: id,
+      authExpiredMessage:
+          'OpenCode rejeitou a credencial. Reautentique no app ou CLI.',
+      rateLimitMessage: 'Rate limit no endpoint de uso do OpenCode.',
+      networkMessage: (status) => 'OpenCode respondeu HTTP $status.',
+      headers: response.headers,
+    );
+    if (httpError != null) throw httpError;
 
     final decoded = jsonDecode(response.body);
     if (decoded is! Map<String, dynamic>) {
@@ -405,8 +395,18 @@ class OpenCodeProvider implements ProviderAdapter {
             : 'erro de SQLite ${e.resultCode}',
       );
     } catch (e) {
-      ctx.log('OpenCode: falha ao ler credencial (${e.runtimeType}).');
-      return const _CredentialRead.none();
+      // Exceção genérica (ex.: ArgumentError do sqlite3 nativo quando o
+      // binário roda fora do contexto do pacote) não é "sem credencial":
+      // classificar como ilegível para a UI não mandar refazer login por um
+      // problema de leitura. O fallback por `account` ainda pode salvar.
+      ctx.log('OpenCode: falha ao ler credencial (${e.runtimeType}): $e');
+      if (database != null) {
+        final fallback = _readAccount(database);
+        if (fallback != null) return _CredentialRead.of(fallback);
+      }
+      return _CredentialRead.unreadable(
+        'falha ao ler o banco (${e.runtimeType})',
+      );
     } finally {
       database?.close();
     }

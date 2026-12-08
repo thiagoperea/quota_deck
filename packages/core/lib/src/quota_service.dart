@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart' as http_io;
 import 'package:quota_deck_models/quota_deck_models.dart';
 
 import 'cache.dart';
@@ -24,7 +26,13 @@ abstract class QuotaService {
     bool includeDisabled = false,
   });
 
-  Future<SnapshotEnvelope> refresh({ProviderId? provider});
+  /// [forceDetect] revalida a detecção antes de ler (binário instalado
+  /// depois do start deixa de constar como ausente). O polling não usa;
+  /// botões "verificar agora" usam.
+  Future<SnapshotEnvelope> refresh({
+    ProviderId? provider,
+    bool forceDetect = false,
+  });
 
   Future<List<DetectionResult>> detect();
 
@@ -62,6 +70,9 @@ class DefaultQuotaService implements QuotaService {
   final void Function(String message) log;
   final List<ProviderAdapter> adapters;
 
+  /// Aleatoriedade do jitter de backoff (injetável para testes).
+  final Random random;
+
   DefaultQuotaService({
     required this.paths,
     required this.cache,
@@ -76,7 +87,8 @@ class DefaultQuotaService implements QuotaService {
     this.openHistory,
     this.providerBudget = StepTimeouts.providerBudget,
     this.detectTimeout = StepTimeouts.detect,
-  }) {
+    Random? random,
+  }) : random = random ?? Random() {
     if (historyStore != null) _lastPruneAt = now();
   }
 
@@ -162,7 +174,22 @@ class DefaultQuotaService implements QuotaService {
   List<DetectionResult>? _detections;
   DateTime? _detectionsAt;
 
-  Future<List<DetectionResult>> _detectAll({bool force = false}) async {
+  /// Detecção em andamento: quem chega no meio compartilha a mesma sondagem
+  /// em vez de disparar a segunda (processos, `where`, Keychain) em paralelo.
+  Future<List<DetectionResult>>? _detectInFlight;
+
+  Future<List<DetectionResult>> _detectAll({bool force = false}) {
+    final running = _detectInFlight;
+    if (running != null) return running;
+    late final Future<List<DetectionResult>> future;
+    future = _detectAllNow(force: force).whenComplete(() {
+      if (identical(_detectInFlight, future)) _detectInFlight = null;
+    });
+    _detectInFlight = future;
+    return future;
+  }
+
+  Future<List<DetectionResult>> _detectAllNow({bool force = false}) async {
     final clock = now();
     final cached = _detections;
     if (!force &&
@@ -213,8 +240,48 @@ class DefaultQuotaService implements QuotaService {
   /// assim, em vez de anunciar "não instalado" por causa de uma sonda lenta.
   Set<ProviderId> _undetermined = const {};
 
+  /// Leituras em andamento por chave (provedores+flags): chamadas idênticas
+  /// concorrentes compartilham o mesmo Future. Sem isso, dois refreshes
+  /// simultâneos dobram rede/processos — o timeout externo só abandona o
+  /// primeiro, e o trabalho continua até o passo seguinte disparar de novo.
+  final Map<String, Future<SnapshotEnvelope>> _inFlightSnapshots = {};
+
+  static String _snapshotKey(
+    Set<ProviderId>? providers,
+    bool noCache,
+    bool includeDisabled,
+  ) {
+    final ids = providers == null
+        ? '*'
+        : (providers.map((p) => p.wireName).toList()..sort()).join(',');
+    return '$ids|$noCache|$includeDisabled';
+  }
+
   @override
   Future<SnapshotEnvelope> snapshot({
+    Set<ProviderId>? providers,
+    bool noCache = false,
+    bool includeDisabled = false,
+  }) {
+    final key = _snapshotKey(providers, noCache, includeDisabled);
+    final running = _inFlightSnapshots[key];
+    if (running != null) return running;
+    late final Future<SnapshotEnvelope> future;
+    future =
+        _snapshot(
+          providers: providers,
+          noCache: noCache,
+          includeDisabled: includeDisabled,
+        ).whenComplete(() {
+          if (identical(_inFlightSnapshots[key], future)) {
+            _inFlightSnapshots.remove(key);
+          }
+        });
+    _inFlightSnapshots[key] = future;
+    return future;
+  }
+
+  Future<SnapshotEnvelope> _snapshot({
     Set<ProviderId>? providers,
     bool noCache = false,
     bool includeDisabled = false,
@@ -308,7 +375,7 @@ class DefaultQuotaService implements QuotaService {
         historyStore = openHistory!();
         _lastPruneAt = null;
       } catch (e) {
-        log('Histórico indisponível (${e.runtimeType}).');
+        log('Histórico indisponível (${e.runtimeType}): $e');
         return;
       }
     }
@@ -356,9 +423,21 @@ class DefaultQuotaService implements QuotaService {
     // Orçamento compartilhado pelas etapas do provedor: cada uma usa
     // min(teto próprio, restante), e o fallback ainda cabe no total.
     final budget = ReadBudget(providerBudget);
+    // Cancelamento real: com o cliente compartilhado sendo um IOClient, esta
+    // leitura ganha um cliente descartável que o token fecha no timeout —
+    // senão só o Future externo expira e o HTTP segue até a resposta chegar.
+    // Clientes injetados de outro tipo (MockClient em teste) são mantidos e
+    // valem só os checkpoints do adapter.
+    final token = CancellationToken();
+    http.Client readClient = httpClient;
+    final disposableClient = httpClient is http_io.IOClient;
+    if (disposableClient) {
+      readClient = http_io.IOClient();
+      token.onCancel(readClient.close);
+    }
     try {
       snapshot = await adapter
-          .read(ctx.withBudget(budget))
+          .read(ctx.withBudget(budget, http: readClient, cancellation: token))
           .timeout(providerBudget + const Duration(seconds: 2));
     } on QdeckException catch (e) {
       if (e.code == QdeckErrorCode.rateLimited) {
@@ -381,6 +460,10 @@ class DefaultQuotaService implements QuotaService {
       }
       return _fallbackOrError(adapter.id, e);
     } on TimeoutException {
+      // O Future externo expirou; derruba o que o adapter abriu (HTTP
+      // descartável, sessão do app-server) para a leitura abandonada não
+      // continuar consumindo até o timeout interno.
+      token.cancel();
       return _fallbackOrError(
         adapter.id,
         QdeckException(
@@ -453,6 +536,8 @@ class DefaultQuotaService implements QuotaService {
           message: 'Erro inesperado: ${e.runtimeType}',
         ),
       );
+    } finally {
+      if (disposableClient) readClient.close();
     }
 
     cache.put(snapshot);
@@ -471,7 +556,7 @@ class DefaultQuotaService implements QuotaService {
       historyStore?.appendSnapshot(snapshot);
     } catch (e) {
       // Histórico é complementar: falha no SQLite não pode derrubar a leitura.
-      log('Histórico indisponível (${e.runtimeType}); leitura preservada.');
+      log('Histórico indisponível (${e.runtimeType}): $e; leitura preservada.');
     }
     return snapshot;
   }
@@ -546,16 +631,33 @@ class DefaultQuotaService implements QuotaService {
     QdeckErrorInfo info,
   ) => [...errors.where((error) => error.code != info.code), info];
 
-  /// Registra o backoff a partir dos detalhes de um 429 (padrão 5 min).
+  /// Teto de qualquer backoff: um `Retry-After` absurdo (servidor pedindo
+  /// dias) não pode silenciar o provedor por esse tempo todo.
+  static const maxBackoffSeconds = 3600;
+
+  /// Registra o backoff a partir dos detalhes de um 429 (padrão 5 min),
+  /// limitado ao teto e com jitter de ±20% para não sincronizar as
+  /// tentativas de vários provedores/instâncias no mesmo segundo.
   DateTime? _applyBackoff(ProviderId id, Map<String, dynamic>? details) {
-    final seconds = _retryAfterSeconds(details) ?? 300;
-    if (seconds <= 0) return null;
+    final raw = _retryAfterSeconds(details, now: now()) ?? 300;
+    if (raw <= 0) return null;
+    final capped = raw > maxBackoffSeconds ? maxBackoffSeconds : raw;
+    final seconds = _jittered(capped);
     final until = now().add(Duration(seconds: seconds));
     cache.setBackoff(id, until);
     return until;
   }
 
-  static int? _retryAfterSeconds(Map<String, dynamic>? details) {
+  int _jittered(int seconds) {
+    final spread = (seconds * 0.2).floor();
+    if (spread <= 0) return seconds;
+    return seconds - spread + random.nextInt(spread * 2 + 1);
+  }
+
+  static int? _retryAfterSeconds(
+    Map<String, dynamic>? details, {
+    DateTime? now,
+  }) {
     if (details == null) return null;
     for (final key in const [
       'retryAfterSeconds',
@@ -570,7 +672,8 @@ class DefaultQuotaService implements QuotaService {
     }
     final retryAt = parseDate(details['retryAt']);
     if (retryAt != null) {
-      return retryAt.difference(DateTime.now().toUtc()).inSeconds;
+      final clock = (now ?? DateTime.now()).toUtc();
+      return retryAt.difference(clock).inSeconds;
     }
     return null;
   }
@@ -586,8 +689,16 @@ class DefaultQuotaService implements QuotaService {
   }
 
   @override
-  Future<SnapshotEnvelope> refresh({ProviderId? provider}) =>
-      snapshot(providers: provider == null ? null : {provider}, noCache: true);
+  Future<SnapshotEnvelope> refresh({
+    ProviderId? provider,
+    bool forceDetect = false,
+  }) async {
+    if (forceDetect) await _detectAll(force: true);
+    return snapshot(
+      providers: provider == null ? null : {provider},
+      noCache: true,
+    );
+  }
 
   @override
   Future<List<DetectionResult>> detect() => _detectAll(force: true);
@@ -639,11 +750,16 @@ class DefaultQuotaService implements QuotaService {
 
   @override
   Future<AppConfig> updateConfig(AppConfig config) async {
+    // Fronteira de gravação: mesmo um AppConfig montado à mão (sem copyWith)
+    // nunca persiste valor que apague histórico ou inverta limites.
+    final sanitized = config.normalized();
     final previous = configStore.current;
-    await configStore.save(config);
-    if (config.retentionDays != previous.retentionDays) _lastPruneAt = null;
-    _syncHistory(config);
-    return config;
+    await configStore.save(sanitized);
+    if (sanitized.retentionDays != previous.retentionDays) {
+      _lastPruneAt = null;
+    }
+    _syncHistory(sanitized);
+    return sanitized;
   }
 
   @override

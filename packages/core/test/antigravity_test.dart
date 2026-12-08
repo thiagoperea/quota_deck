@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -56,6 +57,52 @@ void main() {
         log: (_) {},
       );
 
+  test('cancelamento durante o POST não entrega o resultado', () async {
+    final fixture = File('test/fixtures/antigravity-quota-summary.json')
+        .readAsStringSync();
+    final gate = Completer<void>();
+    var entered = false;
+    final token = CancellationToken();
+    final ctx = ProviderContext(
+      paths: AppPaths(temp),
+      http: MockClient((_) async {
+        entered = true;
+        await gate.future;
+        return http.Response(fixture, 200);
+      }),
+      process: FakeProcessRunner(
+        results: {
+          'kill -0 1234': const ProcessResultData(
+            exitCode: 0,
+            stdout: '',
+            stderr: '',
+          ),
+          'tasklist /FI PID eq 1234 /NH': const ProcessResultData(
+            exitCode: 0,
+            stdout: '1234',
+            stderr: '',
+          ),
+        },
+      ),
+      env: {'HOME': temp.path},
+      now: () => DateTime.utc(2026, 11, 8, 12),
+      log: (_) {},
+      cancellation: token,
+    );
+
+    final reading = const AntigravityProvider().read(ctx);
+    for (var i = 0; i < 100 && !entered; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(entered, isTrue, reason: 'POST deve estar em andamento');
+
+    token.cancel();
+    gate.complete();
+    // Mesmo com a resposta chegando depois, quem cancelou não recebe o dado
+    // nem dispara a tentativa HTTPS.
+    await expectLater(reading, throwsA(isA<TimeoutException>()));
+  });
+
   test('reads grouped quota via local RPC', () async {
     final fixture = File('test/fixtures/antigravity-quota-summary.json')
         .readAsStringSync();
@@ -108,6 +155,99 @@ void main() {
     expect(snapshot.windows[1].usedPercent, 75);
     expect(snapshot.windows[0].resetsAt, isNotNull);
   });
+
+  test('hub sem nenhuma porta vira schemaChanged', () async {
+    await hub.writeAsString(
+      jsonEncode({
+        'pid': 1234,
+        'httpPort': 0,
+        'httpsPort': 0,
+        'lsVersion': '2.29.0',
+        'csrfToken': 'csrf-test',
+      }),
+    );
+    expect(
+      () => const AntigravityProvider().read(
+        context(MockClient((_) async => http.Response('{}', 200))),
+      ),
+      throwsA(
+        isA<QdeckException>().having(
+          (e) => e.code,
+          'code',
+          QdeckErrorCode.schemaChanged,
+        ),
+      ),
+    );
+  });
+
+  test('bucket com fração não-finita é ignorado, não vira janela', () async {
+    final body = jsonEncode({
+      'response': {
+        'groups': [
+          {
+            'displayName': 'Gemini Models',
+            'buckets': [
+              {
+                'bucketId': 'ok',
+                'window': '5h',
+                'remainingFraction': 0.5,
+                'resetTime': 1794163949,
+              },
+              {
+                'bucketId': 'nan',
+                'window': '5h',
+                'remainingFraction': 'NaN',
+                'resetTime': 1794163949,
+              },
+              {
+                'bucketId': 'inf',
+                'window': 'weekly',
+                'remainingFraction': 'Infinity',
+                'resetTime': 1794163949,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    final snapshot = await const AntigravityProvider().read(
+      context(MockClient((_) async => http.Response(body, 200))),
+    );
+    expect(snapshot.windows, hasLength(1));
+    expect(snapshot.windows.single.id, 'ok');
+  });
+
+  test(
+    'HTTP falho cai para a HTTPS (handshake com servidor puro falha)',
+    () async {
+      // Socket cru na porta HTTPS: responde texto puro e fecha — o cliente
+      // TLS falha no handshake na hora. É a prova de que a segunda porta foi
+      // tentada (a primeira é MockClient que só lança SocketException).
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close());
+      server.listen((socket) {
+        socket.write('HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n');
+        socket.close();
+      });
+      await hub.writeAsString(
+        jsonEncode({
+          'pid': 1234,
+          'httpPort': 1,
+          'httpsPort': server.port,
+          'lsVersion': '2.29.0',
+          'csrfToken': 'csrf-test',
+        }),
+      );
+      expect(
+        () => const AntigravityProvider().read(
+          context(
+            MockClient((_) async => throw const SocketException('refused')),
+          ),
+        ),
+        throwsA(anyOf(isA<HandshakeException>(), isA<TlsException>())),
+      );
+    },
+  );
 
   test('reports provider not running when pid is dead', () async {
     expect(
