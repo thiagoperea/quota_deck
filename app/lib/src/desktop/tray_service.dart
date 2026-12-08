@@ -11,6 +11,7 @@ import 'package:window_manager/legacy.dart';
 import '../app.dart';
 import '../screens/customize_page.dart';
 import '../state/app_state.dart';
+import '../state/error_codes.dart';
 import '../widgets/settings_sheet.dart';
 import 'window_mode.dart';
 
@@ -28,6 +29,7 @@ class TrayService with TrayListener, WindowListener {
   bool _trayReady = false;
   bool _closeHintShown = false;
   QuotaStatus? _iconStatus;
+  String? _tooltip;
 
   Future<void> initialize() async {
     // O fechamento da janela nunca encerra o app: escondemos para a bandeja.
@@ -89,7 +91,7 @@ class TrayService with TrayListener, WindowListener {
         }
         buffer.write('${formatPercent(window.usedPercent)}% (${window.label})');
         if (snapshot.stale) buffer.write(' · desatualizado');
-        if (snapshot.errors.any(_isAuthErrorCode)) buffer.write(' · login');
+        if (hasAuthError(snapshot)) buffer.write(' · login');
       }
     }
     var text = buffer.toString();
@@ -102,9 +104,14 @@ class TrayService with TrayListener, WindowListener {
       ];
       text = 'QuotaDeck · ${parts.join(' · ')}';
     }
-    try {
-      await trayManager.setToolTip(text);
-    } catch (_) {}
+    // O AppState notifica a cada mudança (loading, detecção, histórico...);
+    // só fala com o shell do sistema quando o texto muda de fato.
+    if (text != _tooltip) {
+      try {
+        await trayManager.setToolTip(text);
+        _tooltip = text;
+      } catch (_) {}
+    }
     await _updateIcon(snapshots);
   }
 
@@ -132,7 +139,6 @@ class TrayService with TrayListener, WindowListener {
       if (status == QuotaStatus.critical) break;
     }
     if (status == _iconStatus) return;
-    _iconStatus = status;
     final asset = switch (status) {
       QuotaStatus.critical ||
       QuotaStatus.limited => 'assets/tray/tray_crit.png',
@@ -141,6 +147,7 @@ class TrayService with TrayListener, WindowListener {
     };
     try {
       await trayManager.setIcon(asset, isTemplate: false, iconSize: 18);
+      _iconStatus = status;
     } catch (_) {}
   }
 
@@ -153,12 +160,6 @@ class TrayService with TrayListener, WindowListener {
     }
     return worst;
   }
-
-  static bool _isAuthErrorCode(QdeckErrorInfo error) =>
-      error.code == 'AUTH_EXPIRED' ||
-      error.code == 'AUTH_MISSING' ||
-      error.code == 'CREDENTIAL_UNREADABLE' ||
-      error.code == 'PERMISSION_DENIED';
 
   void _onState() {
     unawaited(_updateTooltip());
@@ -204,6 +205,17 @@ class TrayService with TrayListener, WindowListener {
       return;
     }
     unawaited(_hideWithHint());
+  }
+
+  // Minimizada conta como oculta: polling lento e notificações ativas.
+  @override
+  void onWindowMinimize() {
+    state.setWindowActive(false);
+  }
+
+  @override
+  void onWindowRestore() {
+    state.setWindowActive(true);
   }
 
   Future<void> _toggle() async {

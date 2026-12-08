@@ -127,10 +127,13 @@ class UpdateService {
   bool isNewer(String candidate, String current) =>
       compareVersions(candidate, current) > 0;
 
-  /// Compara versões por segmentos numéricos: `1.10.0 > 1.9.9`.
+  /// Compara versões com a precedência do SemVer: `1.10.0 > 1.9.9`.
   ///
-  /// Ignora prefixo `v`, sufixos (`-beta`, `-rc.1`) e build metadata (`+8`).
-  /// Entradas vazias ou inválidas não lançam; são tratadas como `0`.
+  /// Ignora prefixo `v` e build metadata (`+8`). Pré-release vale menos que a
+  /// versão final (`0.8.0-beta < 0.8.0`); entre pré-releases os
+  /// identificadores são comparados um a um (numéricos por valor e antes dos
+  /// alfanuméricos: `rc.2 < rc.10`, `alpha < beta`). Entradas vazias ou
+  /// inválidas não lançam; são tratadas como `0`.
   int compareVersions(String a, String b) {
     final left = _numbers(a);
     final right = _numbers(b);
@@ -140,14 +143,51 @@ class UpdateService {
       final r = i < right.length ? right[i] : 0;
       if (l != r) return l < r ? -1 : 1;
     }
-    return 0;
+    return _comparePreRelease(_preRelease(a), _preRelease(b));
   }
 
   static List<int> _numbers(String version) {
     var core = _normalizeVersion(version);
-    // Descarta build metadata e pré-release antes de comparar.
+    // Descarta build metadata e pré-release antes de comparar o núcleo.
     core = core.split('+').first.split('-').first;
     return core.split('.').map(_leadingNumber).toList(growable: false);
+  }
+
+  /// Identificadores de pré-release (`1.0.0-rc.1+8` → `[rc, 1]`).
+  static List<String> _preRelease(String version) {
+    final withoutBuild = _normalizeVersion(version).split('+').first;
+    final dash = withoutBuild.indexOf('-');
+    if (dash < 0) return const [];
+    final tag = withoutBuild.substring(dash + 1).trim();
+    if (tag.isEmpty) return const [];
+    return tag.split('.');
+  }
+
+  static int _comparePreRelease(List<String> a, List<String> b) {
+    if (a.isEmpty && b.isEmpty) return 0;
+    // Sem pré-release é a versão final: vale mais.
+    if (a.isEmpty) return 1;
+    if (b.isEmpty) return -1;
+    final length = a.length < b.length ? a.length : b.length;
+    for (var i = 0; i < length; i++) {
+      final l = a[i];
+      final r = b[i];
+      final ln = int.tryParse(l);
+      final rn = int.tryParse(r);
+      int result;
+      if (ln != null && rn != null) {
+        result = ln.compareTo(rn);
+      } else if (ln != null) {
+        result = -1;
+      } else if (rn != null) {
+        result = 1;
+      } else {
+        result = l.compareTo(r);
+      }
+      if (result != 0) return result < 0 ? -1 : 1;
+    }
+    if (a.length == b.length) return 0;
+    return a.length < b.length ? -1 : 1;
   }
 
   static int _leadingNumber(String segment) {
@@ -184,5 +224,40 @@ class UpdateService {
     } catch (_) {
       return false;
     }
+  }
+}
+
+/// Guarda a versão cujo aviso o usuário dispensou, para o banner não voltar
+/// a cada abertura do app (volta só quando sair uma versão mais nova).
+class UpdateDismissalStore {
+  const UpdateDismissalStore(this.file);
+
+  final File? file;
+
+  Future<String?> load() async {
+    final f = file;
+    if (f == null) return null;
+    try {
+      if (!await f.exists()) return null;
+      final decoded = jsonDecode(await f.readAsString());
+      if (decoded is Map && decoded['dismissedVersion'] is String) {
+        return decoded['dismissedVersion'] as String;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> save(String version) async {
+    final f = file;
+    if (f == null) return;
+    try {
+      await f.parent.create(recursive: true);
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString(
+        jsonEncode({'dismissedVersion': version}),
+        flush: true,
+      );
+      await tmp.rename(f.path);
+    } catch (_) {}
   }
 }

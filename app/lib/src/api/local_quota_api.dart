@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:quota_deck_core/quota_deck_core.dart';
 import 'package:quota_deck_models/quota_deck_models.dart';
 
@@ -15,17 +16,40 @@ import 'quota_api.dart';
 /// engasgar frames. O worker é persistente para preservar o cache de
 /// detecção (5 min) e o cache de quota entre chamadas.
 class LocalQuotaApi implements QuotaApi {
-  LocalQuotaApi({this.paths, this.serviceFactory});
+  LocalQuotaApi({
+    this.paths,
+    this.serviceFactory,
+    @visibleForTesting this.workerEntrypoint = _coreWorkerMain,
+    @visibleForTesting this.callTimeout = const Duration(seconds: 45),
+  });
 
   final AppPaths? paths;
 
   /// Injetado em testes: roda no mesmo isolate, sem worker.
   final Future<QuotaService> Function(AppPaths paths)? serviceFactory;
 
+  /// Função de entrada do isolate (testes simulam worker travado/quebrado).
+  final void Function(List<Object?> args) workerEntrypoint;
+
+  /// Tempo máximo de uma chamada antes de declarar o worker travado.
+  final Duration callTimeout;
+
   Future<QuotaService>? _serviceFuture;
   AppPaths? _resolvedPaths;
 
+  /// Spawn em andamento ou concluído. Guardar o Future (e não só o cliente)
+  /// impede que chamadas concorrentes criem dois workers.
+  Future<_CoreClient>? _clientFuture;
   _CoreClient? _client;
+  bool _closed = false;
+
+  /// Quantos workers foram criados (diagnóstico/testes).
+  @visibleForTesting
+  int spawnCount = 0;
+
+  /// Quantos workers mortos/travados foram encerrados antes do descarte.
+  @visibleForTesting
+  int discardedClients = 0;
 
   AppPaths get _paths => _resolvedPaths ??= paths ?? AppPaths.forPlatform();
 
@@ -39,12 +63,50 @@ class LocalQuotaApi implements QuotaApi {
     return future;
   }
 
-  Future<_CoreClient> _core() async {
-    final existing = _client;
+  Future<_CoreClient> _core() {
+    final resolved = _client;
+    if (resolved != null && resolved.isDead) _discard(resolved);
+    final existing = _clientFuture;
     if (existing != null) return existing;
-    final client = await _CoreClient.spawn(_paths.dataDir.path);
-    _client = client;
-    return client;
+    if (_closed) {
+      return Future.error(
+        const ApiException('O core de quotas foi encerrado.'),
+      );
+    }
+    spawnCount++;
+    late final Future<_CoreClient> future;
+    future = () async {
+      try {
+        final client = await _CoreClient.spawn(
+          _paths.dataDir.path,
+          entrypoint: workerEntrypoint,
+          callTimeout: callTimeout,
+        );
+        if (!identical(_clientFuture, future)) {
+          // `close()` ou descarte enquanto o spawn rodava.
+          unawaited(client.close());
+          throw const ApiException('O core de quotas foi encerrado.');
+        }
+        _client = client;
+        return client;
+      } catch (_) {
+        if (identical(_clientFuture, future)) _clientFuture = null;
+        rethrow;
+      }
+    }();
+    _clientFuture = future;
+    return future;
+  }
+
+  /// Encerra (sempre) e esquece um worker morto ou travado; a próxima
+  /// chamada cria outro.
+  void _discard(_CoreClient client) {
+    if (identical(_client, client)) {
+      _client = null;
+      _clientFuture = null;
+    }
+    discardedClients++;
+    unawaited(client.close());
   }
 
   Future<Map<String, dynamic>> _call(
@@ -56,11 +118,12 @@ class LocalQuotaApi implements QuotaApi {
       client = await _core();
       return await client.call(op, args);
     } on ApiException {
-      // Worker travado: descarta para que a próxima chamada respawne.
-      if (client?.isDead ?? false) _client = null;
+      // Worker travado ou quebrado: fecha antes de descartar para não deixar
+      // um isolate pendurado consumindo CPU/arquivos.
+      if (client != null && client.isDead) _discard(client);
       rethrow;
     } catch (error) {
-      _client = null;
+      if (client != null) _discard(client);
       throw ApiException('O core de quotas falhou: $error');
     }
   }
@@ -185,9 +248,16 @@ class LocalQuotaApi implements QuotaApi {
 
   @override
   Future<void> close() async {
-    final client = _client;
+    _closed = true;
+    final pending = _clientFuture;
+    _clientFuture = null;
     _client = null;
-    await client?.close();
+    if (pending != null) {
+      try {
+        final client = await pending;
+        await client.close();
+      } catch (_) {}
+    }
     final future = _serviceFuture;
     if (future != null) {
       try {
@@ -200,63 +270,112 @@ class LocalQuotaApi implements QuotaApi {
 
 /// Cliente RPC do isolate do core. Serializa modelos com `toJson`/`fromJson`.
 class _CoreClient {
-  _CoreClient._(this._isolate, this._toWorker, this._fromWorker, this._pending);
+  _CoreClient._(this._fromWorker, this._callTimeout) {
+    // O erro de "não ficou pronto" pode chegar antes de alguém esperar.
+    _ready.future.ignore();
+  }
 
-  final Isolate _isolate;
-  final SendPort _toWorker;
   final ReceivePort _fromWorker;
-  final Map<int, Completer<Map<String, dynamic>>> _pending;
+  final Duration _callTimeout;
+  Isolate? _isolate;
+  SendPort? _toWorker;
+  final Map<int, Completer<Map<String, dynamic>>> _pending = {};
+  final Completer<SendPort> _ready = Completer<SendPort>();
   int _nextId = 0;
   bool _closed = false;
   bool _dead = false;
 
-  /// Worker travou ou foi encerrado: o chamador deve descartar este cliente.
+  /// Worker travou, quebrou ou foi encerrado: o chamador deve descartar este
+  /// cliente.
   bool get isDead => _closed || _dead;
 
-  static Future<_CoreClient> spawn(String dataDir) async {
-    final fromWorker = ReceivePort();
-    final pending = <int, Completer<Map<String, dynamic>>>{};
-    final ready = Completer<SendPort>();
+  static Future<_CoreClient> spawn(
+    String dataDir, {
+    required void Function(List<Object?> args) entrypoint,
+    required Duration callTimeout,
+  }) async {
+    final client = _CoreClient._(ReceivePort(), callTimeout);
+    client._fromWorker.listen(client._onMessage);
 
-    fromWorker.listen((message) {
-      if (message is SendPort) {
-        if (!ready.isCompleted) ready.complete(message);
-        return;
-      }
-      if (message is! Map) return;
-      final requestId = message['id'];
-      if (requestId is! int) return;
-      final completer = pending.remove(requestId);
-      if (completer == null) return;
-      if (message['ok'] == true) {
-        final data = message['data'];
-        completer.complete(
-          data is Map ? data.cast<String, dynamic>() : <String, dynamic>{},
-        );
-      } else {
-        completer.completeError(
-          ApiException(message['error']?.toString() ?? 'Falha no core.'),
-        );
-      }
-    });
-
-    final isolate = await Isolate.spawn(
-      _coreWorkerMain,
-      [dataDir, fromWorker.sendPort],
-      debugName: 'quota-deck-core',
-      onError: fromWorker.sendPort,
-      onExit: fromWorker.sendPort,
-    );
-
-    final SendPort toWorker;
     try {
-      toWorker = await ready.future.timeout(const Duration(seconds: 20));
+      client._isolate = await Isolate.spawn(
+        entrypoint,
+        [dataDir, client._fromWorker.sendPort],
+        debugName: 'quota-deck-core',
+        onError: client._fromWorker.sendPort,
+        onExit: client._fromWorker.sendPort,
+      );
     } catch (_) {
-      isolate.kill(priority: Isolate.immediate);
-      fromWorker.close();
+      client._fromWorker.close();
       throw const ApiException('Não foi possível iniciar o core de quotas.');
     }
-    return _CoreClient._(isolate, toWorker, fromWorker, pending);
+
+    try {
+      client._toWorker = await client._ready.future.timeout(
+        const Duration(seconds: 20),
+      );
+    } catch (_) {
+      client._dead = true;
+      client._isolate?.kill(priority: Isolate.immediate);
+      client._fromWorker.close();
+      throw const ApiException('Não foi possível iniciar o core de quotas.');
+    }
+    return client;
+  }
+
+  void _onMessage(Object? message) {
+    if (message is SendPort) {
+      if (!_ready.isCompleted) _ready.complete(message);
+      return;
+    }
+    // `onError` manda `[erro, stack]` e `onExit` manda `null`. Antes eram
+    // ignorados e as chamadas pendentes esperavam o timeout de 45 s.
+    if (message == null || message is List) {
+      _fatal();
+      return;
+    }
+    if (message is! Map) return;
+    final requestId = message['id'];
+    if (requestId is! int) return;
+    final completer = _pending.remove(requestId);
+    if (completer == null || completer.isCompleted) return;
+    if (message['ok'] == true) {
+      final data = message['data'];
+      completer.complete(
+        data is Map ? data.cast<String, dynamic>() : <String, dynamic>{},
+      );
+    } else {
+      completer.completeError(
+        ApiException(message['error']?.toString() ?? 'Falha no core.'),
+      );
+    }
+  }
+
+  /// Worker caiu: falha tudo o que estava pendente na hora e marca o cliente
+  /// como morto para que a próxima chamada crie outro.
+  void _fatal() {
+    if (_closed) return;
+    final firstTime = !_dead;
+    _dead = true;
+    if (!_ready.isCompleted) {
+      _ready.completeError(
+        const ApiException('O core de quotas encerrou inesperadamente.'),
+      );
+    }
+    _failPending(
+      const ApiException(
+        'O core de quotas parou inesperadamente. Tente novamente.',
+      ),
+    );
+    if (firstTime) _isolate?.kill(priority: Isolate.immediate);
+  }
+
+  void _failPending(ApiException error) {
+    final completers = _pending.values.toList(growable: false);
+    _pending.clear();
+    for (final completer in completers) {
+      if (!completer.isCompleted) completer.completeError(error);
+    }
   }
 
   Future<Map<String, dynamic>> call(
@@ -266,13 +385,18 @@ class _CoreClient {
     if (_closed) {
       throw const ApiException('O core de quotas foi encerrado.');
     }
+    if (_dead) {
+      throw const ApiException(
+        'O core de quotas parou inesperadamente. Tente novamente.',
+      );
+    }
     final id = _nextId++;
     final completer = Completer<Map<String, dynamic>>();
     _pending[id] = completer;
-    _toWorker.send({'id': id, 'op': op, 'args': args});
+    _toWorker!.send({'id': id, 'op': op, 'args': args});
     try {
       return await completer.future.timeout(
-        const Duration(seconds: 45),
+        _callTimeout,
         onTimeout: () {
           _pending.remove(id);
           _dead = true;
@@ -289,20 +413,16 @@ class _CoreClient {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
-    try {
-      _toWorker.send({'id': -1, 'op': 'shutdown'});
-    } catch (_) {}
-    await Future<void>.delayed(const Duration(milliseconds: 40));
-    _isolate.kill(priority: Isolate.immediate);
-    _fromWorker.close();
-    for (final completer in _pending.values) {
-      if (!completer.isCompleted) {
-        completer.completeError(
-          const ApiException('O core de quotas foi encerrado.'),
-        );
-      }
+    final toWorker = _toWorker;
+    if (toWorker != null && !_dead) {
+      try {
+        toWorker.send({'id': -1, 'op': 'shutdown'});
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 40));
     }
-    _pending.clear();
+    _isolate?.kill(priority: Isolate.immediate);
+    _fromWorker.close();
+    _failPending(const ApiException('O core de quotas foi encerrado.'));
   }
 }
 

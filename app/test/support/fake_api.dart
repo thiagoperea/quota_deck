@@ -208,7 +208,18 @@ class FakeQuotaApi implements QuotaApi {
       results: results,
       errors: _envelope.errors,
     );
-    return _envelope;
+    if (provider == null) return _envelope;
+    // Espelha o core (`QuotaService.refresh`): o envelope de um refresh
+    // parcial contém SÓ o provedor pedido, e os erros só dele.
+    final only = [
+      for (final snapshot in results)
+        if (snapshot.provider == provider) snapshot,
+    ];
+    return SnapshotEnvelope(
+      generatedAt: now,
+      results: only,
+      errors: [for (final snapshot in only) ...snapshot.errors],
+    );
   }
 
   @override

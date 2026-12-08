@@ -7,6 +7,8 @@ import '../api/quota_api.dart';
 import '../desktop/notification_service.dart';
 import '../desktop/update_service.dart';
 import '../version.dart';
+import 'envelope_merge.dart';
+import 'error_codes.dart';
 
 class TightestQuota {
   const TightestQuota({required this.snapshot, required this.window});
@@ -32,14 +34,42 @@ class AppState extends ChangeNotifier {
       null,
     ),
     UpdateService? updateService,
+    UpdateDismissalStore updateDismissalStore = const UpdateDismissalStore(
+      null,
+    ),
     this.onRequestNotificationPermission,
+    DateTime Function()? clock,
+    this.initRetryBaseDelay = const Duration(seconds: 5),
   }) : _notifier = notifier, // ignore: prefer_initializing_formals
        // ignore: prefer_initializing_formals
        _notificationStore = notificationStore,
        // ignore: prefer_initializing_formals
-       _updateService = updateService;
+       _updateService = updateService,
+       // ignore: prefer_initializing_formals
+       _updateDismissalStore = updateDismissalStore,
+       _now = clock ?? DateTime.now;
+
+  final UpdateDismissalStore _updateDismissalStore;
 
   final QuotaApi _api;
+
+  /// Relógio injetável (testes de polling em segundo plano).
+  final DateTime Function() _now;
+
+  /// Primeiro intervalo de nova tentativa quando o carregamento inicial falha.
+  /// Dobra a cada falha, até [_maxInitRetryDelay].
+  final Duration initRetryBaseDelay;
+  static const _maxInitRetryDelay = Duration(minutes: 5);
+
+  /// Com a janela oculta e notificações ligadas: frequência das leituras.
+  static const hiddenRefreshWithNotifications = Duration(minutes: 5);
+
+  /// Com a janela oculta e notificações desligadas: leitura lenta só para a
+  /// bandeja (tooltip/ícone) não ficar parada no tempo.
+  static const hiddenRefreshWithoutNotifications = Duration(minutes: 15);
+
+  /// Ao reabrir a janela, não força leitura sem cache se a última foi agora.
+  static const showRefreshDebounce = Duration(seconds: 30);
 
   /// Aplica a preferência no sistema operacional. `null` em testes/CLI.
   final Future<bool> Function(bool enabled)? onLaunchAtLoginChanged;
@@ -57,10 +87,21 @@ class AppState extends ChangeNotifier {
   UpdateInfo? _update;
   DateTime? _lastUpdateCheck;
   Timer? _updateTimer;
-  DateTime? _lastBackgroundRefresh;
+  Timer? _initRetryTimer;
+  int _initFailures = 0;
+  bool _summaryLoaded = false;
+  bool _notificationStateLoaded = false;
+
+  /// Momento da última leitura concluída com sucesso (refresh ou summary).
+  DateTime? _lastRefreshCompletedAt;
 
   SnapshotEnvelope? _envelope;
   AppConfig _config = AppConfig.defaults().copyWith(theme: 'dark');
+
+  /// Tema em pré-visualização no sheet de configurações. Fica separado do
+  /// [_config] persistido para que nenhuma gravação concorrente (detecção,
+  /// assistente) leve o tema não salvo para o disco.
+  String? _themePreview;
   ApiMeta? _meta;
   bool _loading = true;
   bool _refreshing = false;
@@ -218,7 +259,7 @@ class AppState extends ChangeNotifier {
   TightestQuota? get tightest {
     TightestQuota? result;
     for (final snapshot in visibleSnapshots) {
-      if (_isAuthError(snapshot)) continue;
+      if (hasAuthError(snapshot)) continue;
       for (final window in windowsFor(snapshot, includeOnDemand: false)) {
         if (result == null || window.usedPercent > result.window.usedPercent) {
           result = TightestQuota(snapshot: snapshot, window: window);
@@ -232,7 +273,7 @@ class AppState extends ChangeNotifier {
   /// em aviso/crítico. Usado pela faixa "Precisa de atenção".
   List<ProviderSnapshot> get attentionProviders => [
     for (final snapshot in visibleSnapshots)
-      if (_isAuthError(snapshot) ||
+      if (hasAuthError(snapshot) ||
           snapshot.stale ||
           switch (snapshot.worstWindow?.status) {
             QuotaStatus.warning ||
@@ -270,7 +311,7 @@ class AppState extends ChangeNotifier {
     final cutoff = now.add(horizon);
     final resets = <UpcomingReset>[];
     for (final snapshot in visibleSnapshots) {
-      if (_isAuthError(snapshot)) continue;
+      if (hasAuthError(snapshot)) continue;
       for (final window in snapshot.windows) {
         final reset = window.resetsAt;
         if (reset == null || !reset.isAfter(now) || reset.isAfter(cutoff)) {
@@ -309,29 +350,41 @@ class AppState extends ChangeNotifier {
     return historyFor(quota.snapshot.provider, quota.window.id);
   }
 
-  ThemeMode get themeMode => switch (_config.theme.trim().toLowerCase()) {
-    'light' => ThemeMode.light,
-    'dark' => ThemeMode.dark,
-    _ => ThemeMode.system,
-  };
+  ThemeMode get themeMode =>
+      switch ((_themePreview ?? _config.theme).trim().toLowerCase()) {
+        'light' => ThemeMode.light,
+        'dark' => ThemeMode.dark,
+        _ => ThemeMode.system,
+      };
 
   Future<void> initialize({bool force = false}) async {
     if (_initializing) return;
     if (_initialized && !force) return;
     _initializing = true;
+    _initRetryTimer?.cancel();
+    _initRetryTimer = null;
     if (_envelope == null) {
       _loading = true;
       _safeNotify();
     }
 
+    // O dedupe das notificações não depende do core: carrega mesmo que o
+    // summary falhe, para que leituras posteriores não repitam avisos.
+    await _loadNotificationState();
+
+    var succeeded = false;
     try {
       final summary = await _api.fetchSummary();
+      if (_disposed) return;
       _envelope = summary.envelope;
       _reconcileSurfacesWithRead();
       _config = summary.config;
       _meta = summary.meta;
       _error = null;
-      _notificationPolicy = await _notificationStore.load();
+      _summaryLoaded = true;
+      _initFailures = 0;
+      _lastRefreshCompletedAt = _now();
+      succeeded = true;
       final actualLaunchAtLogin = await isLaunchAtLoginEnabled?.call();
       if (actualLaunchAtLogin != null &&
           actualLaunchAtLogin != _config.launchAtLogin) {
@@ -366,17 +419,50 @@ class AppState extends ChangeNotifier {
       _loading = false;
       _initialized = true;
       _initializing = false;
+      if (!_disposed) {
+        // O polling começa mesmo após falha: sem isso o app ficava parado
+        // até o usuário clicar em "Tentar de novo".
+        if (_timer == null) _scheduleTimer();
+        if (_updateTimer == null) _scheduleUpdateTimer();
+        if (!succeeded && !_summaryLoaded) _scheduleInitRetry();
+      }
       _safeNotify();
     }
   }
 
   Future<void> retry() => initialize(force: true);
 
-  static bool _isAuthCode(String code) =>
-      code == 'AUTH_MISSING' ||
-      code == 'AUTH_EXPIRED' ||
-      code == 'PERMISSION_DENIED' ||
-      code == 'CREDENTIAL_UNREADABLE';
+  Future<void> _loadNotificationState() async {
+    if (_notificationStateLoaded) return;
+    try {
+      _notificationPolicy = await _notificationStore.load();
+      _notificationStateLoaded = true;
+    } catch (_) {
+      // Sem estado salvo: começa do zero.
+    }
+  }
+
+  /// Nova tentativa do carregamento inicial com backoff exponencial.
+  void _scheduleInitRetry() {
+    _initRetryTimer?.cancel();
+    final factor = 1 << (_initFailures.clamp(0, 10));
+    _initFailures++;
+    var delay = initRetryBaseDelay * factor;
+    if (delay > _maxInitRetryDelay) delay = _maxInitRetryDelay;
+    _initRetryTimer = Timer(delay, () {
+      _initRetryTimer = null;
+      if (_disposed || _summaryLoaded) return;
+      unawaited(initialize(force: true));
+    });
+  }
+
+  /// Próxima nova tentativa agendada após falha no carregamento inicial.
+  @visibleForTesting
+  bool get hasPendingInitRetry => _initRetryTimer?.isActive ?? false;
+
+  /// Timer de polling ativo.
+  @visibleForTesting
+  bool get isPolling => _timer?.isActive ?? false;
 
   /// A detecção diz "instalado e autenticado" mesmo quando a leitura falhou por
   /// login. Aqui a leitura manda: a superfície que falhou aparece sem login em
@@ -386,7 +472,7 @@ class AppState extends ChangeNotifier {
     if (envelope == null || _detections.isEmpty) return;
     final failed = <ProviderId, ProviderSurface?>{};
     for (final result in envelope.results) {
-      if (result.errors.any((error) => _isAuthCode(error.code))) {
+      if (hasAuthError(result)) {
         failed[result.provider] = result.surface;
       }
     }
@@ -427,17 +513,27 @@ class AppState extends ChangeNotifier {
 
   Future<void>? _refreshFuture;
   bool _refreshDirty = false;
-  ProviderId? _nextProvider;
+
+  /// Pedidos que chegaram durante uma rodada. Um refresh completo pendente
+  /// nunca é rebaixado por um pedido de um provedor só que chegue depois.
+  bool _queuedFull = false;
+  final Set<ProviderId> _queuedProviders = <ProviderId>{};
   bool _nextSilent = true;
 
   /// Atualiza as quotas. Chamadas concorrentes não são descartadas: quem
-  /// chega durante uma execução aguarda e pede uma nova rodada no final
-  /// (last-wins), devolvendo dados realmente frescos para botão e wizard.
+  /// chega durante uma execução aguarda e pede uma nova rodada no final,
+  /// devolvendo dados realmente frescos para botão e wizard. Os pedidos
+  /// pendentes são somados (completo vence; provedores distintos são todos
+  /// lidos).
   Future<void> refresh({ProviderId? provider, bool silent = false}) {
     final running = _refreshFuture;
     if (running != null) {
       _refreshDirty = true;
-      _nextProvider = provider;
+      if (provider == null) {
+        _queuedFull = true;
+      } else {
+        _queuedProviders.add(provider);
+      }
       _nextSilent = _nextSilent && silent;
       return running;
     }
@@ -450,7 +546,8 @@ class AppState extends ChangeNotifier {
     ProviderId? provider,
     bool silent = false,
   }) async {
-    var nextProvider = provider;
+    // `null` na lista = refresh completo.
+    var targets = <ProviderId?>[provider];
     var nextSilent = silent;
     _refreshing = true;
     _nextSilent = true;
@@ -458,28 +555,44 @@ class AppState extends ChangeNotifier {
     try {
       while (true) {
         _refreshDirty = false;
-        await _refreshOnce(provider: nextProvider);
+        for (final target in targets) {
+          await _refreshOnce(provider: target);
+          if (_disposed) return;
+        }
         if (!_refreshDirty) break;
-        nextProvider = _nextProvider;
+        targets = _queuedFull
+            ? <ProviderId?>[null]
+            : <ProviderId?>[..._queuedProviders];
+        _queuedFull = false;
+        _queuedProviders.clear();
         nextSilent = _nextSilent;
-        _nextProvider = null;
+        _nextSilent = true;
         if (!nextSilent) _safeNotify();
       }
     } finally {
       _refreshing = false;
       _refreshFuture = null;
+      _queuedFull = false;
+      _queuedProviders.clear();
       _safeNotify();
     }
   }
 
   Future<void> _refreshOnce({ProviderId? provider}) async {
     try {
-      final envelope = await _api.refresh(provider: provider);
+      final fresh = await _api.refresh(provider: provider);
       if (_disposed) return;
+      // O core devolve só o provedor pedido: junta ao envelope atual em vez
+      // de sumir com os outros cards.
+      final envelope = mergeRefreshedEnvelope(
+        previous: _envelope,
+        fresh: fresh,
+        provider: provider,
+      );
       _envelope = envelope;
       _reconcileSurfacesWithRead();
       _error = null;
-      _lastBackgroundRefresh = DateTime.now();
+      _lastRefreshCompletedAt = _now();
       _safeNotify();
       await _loadFeaturedHistory(force: true);
       unawaited(_evaluateNotifications(envelope));
@@ -490,20 +603,52 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Aplica o tema só em memória, para preview imediato no sheet.
+  /// Aplica o tema só em memória, para preview imediato no sheet. Não toca
+  /// no [config] persistido.
   void applyThemePreview(String theme) {
-    _config = _config.copyWith(theme: theme);
+    if (_themePreview == theme) return;
+    _themePreview = theme;
     _safeNotify();
   }
 
-  AppConfig? _pendingSave;
+  /// Descarta a pré-visualização e volta ao tema salvo.
+  void clearThemePreview() {
+    if (_themePreview == null) return;
+    _themePreview = null;
+    _safeNotify();
+  }
+
+  /// Gravação pendente: uma função aplicada sobre a configuração mais recente
+  /// no momento em que a gravação de fato acontece.
+  AppConfig Function(AppConfig latest)? _pendingSave;
+
+  /// Todas as gravações pendentes são de segundo plano (detecção): falha não
+  /// vira erro na tela.
+  bool _pendingSaveBackground = true;
   Future<bool>? _saveFuture;
   bool _lastSaveResult = true;
 
   /// Grava as configurações em série. Chamadas durante uma gravação são
   /// coalescidas: o snapshot mais recente é o que fica no disco.
   Future<bool> saveSettings(AppConfig next) {
-    _pendingSave = next;
+    // Escolha explícita do usuário substitui o que estiver na fila.
+    _pendingSave = (_) => next;
+    _pendingSaveBackground = false;
+    return _runSaveQueue();
+  }
+
+  /// Enfileira uma alteração que deve ser aplicada sobre a configuração mais
+  /// recente (ex.: resultado da detecção), sem sobrescrever escolhas feitas
+  /// pelo usuário no assistente ou nas configurações.
+  Future<bool> _savePatch(AppConfig Function(AppConfig latest) patch) {
+    final previous = _pendingSave;
+    _pendingSave = previous == null
+        ? patch
+        : (latest) => patch(previous(latest));
+    return _runSaveQueue();
+  }
+
+  Future<bool> _runSaveQueue() {
     final running = _saveFuture;
     if (running != null) {
       return running.then((_) => _lastSaveResult);
@@ -519,9 +664,11 @@ class AppState extends ChangeNotifier {
     var ok = true;
     try {
       while (_pendingSave != null) {
-        final next = _pendingSave!;
+        final apply = _pendingSave!;
+        final background = _pendingSaveBackground;
         _pendingSave = null;
-        ok = await _saveConfig(next);
+        _pendingSaveBackground = true;
+        ok = await _saveConfig(apply(_config), background: background);
       }
     } finally {
       _lastSaveResult = ok;
@@ -532,12 +679,16 @@ class AppState extends ChangeNotifier {
     return ok;
   }
 
-  Future<bool> _saveConfig(AppConfig next) async {
+  Future<bool> _saveConfig(AppConfig next, {bool background = false}) async {
     try {
       final previous = _config;
       final saved = await _api.saveSettings(next);
       _config = saved;
-      _error = null;
+      if (!background) {
+        _error = null;
+        // O tema salvo passa a valer; a pré-visualização acabou.
+        _themePreview = null;
+      }
       if (previous.launchAtLogin != saved.launchAtLogin) {
         final applied = await _applyLaunchAtLogin(saved.launchAtLogin);
         if (!applied) {
@@ -558,10 +709,19 @@ class AppState extends ChangeNotifier {
       }
       return true;
     } on ApiException catch (error) {
-      _error = error.message;
+      if (background) {
+        // Detecção é complementar: mantém a mudança em memória.
+        _config = next;
+      } else {
+        _error = error.message;
+      }
       return false;
     } catch (_) {
-      _error = 'Não foi possível salvar as configurações. Tente novamente.';
+      if (background) {
+        _config = next;
+      } else {
+        _error = 'Não foi possível salvar as configurações. Tente novamente.';
+      }
       return false;
     }
   }
@@ -636,27 +796,34 @@ class AppState extends ChangeNotifier {
       };
       if (_detections.isEmpty) return;
 
+      // A gravação passa pela fila de configurações e é aplicada sobre a
+      // configuração mais recente: o que o usuário escolheu no assistente ou
+      // nas configurações enquanto a detecção rodava não é sobrescrito.
       final firstRun = !_config.onboardingCompleted;
       if (firstRun) {
         // Primeira execução: o painel mostra só o que existe e o resultado
         // é persistido para não depender do wizard.
-        _config = _config.copyWith(
-          providers: {
-            for (final provider in ProviderId.values)
-              provider.wireName: installed.contains(provider),
-          },
-        );
-        await _persistDetection();
+        await _savePatch((latest) {
+          if (latest.onboardingCompleted) return latest;
+          return latest.copyWith(
+            providers: {
+              for (final provider in ProviderId.values)
+                provider.wireName: installed.contains(provider),
+            },
+          );
+        });
       } else if (explicit) {
         // Detecção pedida pelo usuário só liga o que achou; nunca desliga.
         if (installed.any((provider) => !_config.isEnabled(provider))) {
-          _config = _config.copyWith(
-            providers: {
-              ..._config.providers,
-              for (final provider in installed) provider.wireName: true,
-            },
-          );
-          await _persistDetection();
+          await _savePatch((latest) {
+            if (installed.every(latest.isEnabled)) return latest;
+            return latest.copyWith(
+              providers: {
+                ...latest.providers,
+                for (final provider in installed) provider.wireName: true,
+              },
+            );
+          });
         }
       }
     } catch (_) {
@@ -665,14 +832,6 @@ class AppState extends ChangeNotifier {
       _detecting = false;
       _detectionFuture = null;
       _safeNotify();
-    }
-  }
-
-  Future<void> _persistDetection() async {
-    try {
-      _config = await _api.saveSettings(_config);
-    } catch (_) {
-      // Mantém a mudança em memória se a gravação falhar.
     }
   }
 
@@ -693,20 +852,37 @@ class AppState extends ChangeNotifier {
     _timer?.cancel();
     final seconds = _config.refreshSeconds;
     if (seconds <= 0) return;
-    _timer = Timer.periodic(Duration(seconds: seconds), (_) {
-      if (_disposed) return;
-      if (!_windowActive) {
-        // Com a janela na bandeja, só busca para poder notificar.
-        if (!_config.notificationsEnabled) return;
-        final now = DateTime.now();
-        final last = _lastBackgroundRefresh;
-        if (last != null && now.difference(last) < const Duration(minutes: 5)) {
-          return;
-        }
-        _lastBackgroundRefresh = now;
-      }
-      unawaited(refresh(silent: true));
-    });
+    _timer = Timer.periodic(Duration(seconds: seconds), (_) => pollTick());
+  }
+
+  DateTime? _lastHiddenPollAt;
+
+  /// Um tique do polling. Com a janela visível segue o intervalo configurado;
+  /// oculta na bandeja, lê a cada [hiddenRefreshWithNotifications] (para
+  /// poder notificar) ou, sem notificações, a cada
+  /// [hiddenRefreshWithoutNotifications] para o tooltip/ícone da bandeja não
+  /// ficarem parados no tempo.
+  @visibleForTesting
+  void pollTick() {
+    if (_disposed) return;
+    // Antes do primeiro summary quem tenta de novo é o backoff do initialize.
+    if (!_summaryLoaded) return;
+    if (!_windowActive) {
+      final interval = _config.notificationsEnabled
+          ? hiddenRefreshWithNotifications
+          : hiddenRefreshWithoutNotifications;
+      final now = _now();
+      final last = _latest(_lastRefreshCompletedAt, _lastHiddenPollAt);
+      if (last != null && now.difference(last) < interval) return;
+      _lastHiddenPollAt = now;
+    }
+    unawaited(refresh(silent: true));
+  }
+
+  static DateTime? _latest(DateTime? a, DateTime? b) {
+    if (a == null) return b;
+    if (b == null) return a;
+    return a.isAfter(b) ? a : b;
   }
 
   /// Pede permissão de notificação (macOS) quando o usuário ativa o recurso.
@@ -731,16 +907,18 @@ class AppState extends ChangeNotifier {
 
   Future<void> _evaluateNotifications(SnapshotEnvelope envelope) async {
     if (!_config.notificationsEnabled) return;
-    // Com o painel à frente o usuário já vê o estado; notificar seria ruído.
-    if (_windowActive) return;
-    final notifier = _notifier;
-    if (notifier == null) return;
+    // A travessia é sempre registrada (dedupe), mesmo com o painel à frente;
+    // só o toast é suprimido nesse caso, porque o usuário já vê o estado. Sem
+    // isso, esconder a janela logo depois disparava um aviso "atrasado".
     final messages = _notificationPolicy.evaluate(
       envelope: envelope,
       config: _config,
     );
-    for (final message in messages) {
-      await notifier.show(message);
+    final notifier = _notifier;
+    if (!_windowActive && notifier != null) {
+      for (final message in messages) {
+        await notifier.show(message);
+      }
     }
     if (messages.isNotEmpty || _notificationStore.file != null) {
       await _notificationStore.save(_notificationPolicy);
@@ -771,12 +949,27 @@ class AppState extends ChangeNotifier {
     _lastUpdateCheck = now;
     final info = await service.check(currentVersion: appVersion);
     if (info == null || _disposed) return;
+    _dismissedUpdateVersion ??= await _updateDismissalStore.load();
+    // O usuário já dispensou esta versão: só volta a avisar na próxima.
+    if (_dismissedUpdateVersion != null &&
+        service.compareVersions(info.version, _dismissedUpdateVersion!) <= 0) {
+      return;
+    }
+    if (_disposed) return;
     _update = info;
     _safeNotify();
   }
 
+  String? _dismissedUpdateVersion;
+
+  /// Esconde o banner e lembra a versão dispensada (persistido em disco).
   void dismissUpdate() {
+    final info = _update;
     _update = null;
+    if (info != null) {
+      _dismissedUpdateVersion = info.version;
+      unawaited(_updateDismissalStore.save(info.version));
+    }
     _safeNotify();
   }
 
@@ -787,17 +980,27 @@ class AppState extends ChangeNotifier {
     return service.openExternal(info.url);
   }
 
-  /// Pausa o polling quando a janela está oculta na bandeja.
+  /// Janela visível (true) ou oculta/minimizada na bandeja (false).
+  bool get windowActive => _windowActive;
+
+  /// Desacelera o polling quando a janela está oculta na bandeja. Ao voltar,
+  /// lê sem cache — a menos que a última leitura tenha acabado de acontecer.
   void setWindowActive(bool active) {
     if (_windowActive == active) return;
     _windowActive = active;
-    if (active) unawaited(refresh(silent: true));
+    if (!active || !_summaryLoaded) return;
+    final last = _lastRefreshCompletedAt;
+    if (last != null && _now().difference(last) < showRefreshDebounce) {
+      return;
+    }
+    unawaited(refresh(silent: true));
   }
 
   /// Fecha recursos pendentes antes de encerrar o processo.
   Future<void> shutdown() async {
     _timer?.cancel();
     _updateTimer?.cancel();
+    _initRetryTimer?.cancel();
     _disposed = true;
     await _api.close();
   }
@@ -806,19 +1009,12 @@ class AppState extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  static bool _isAuthError(ProviderSnapshot snapshot) => snapshot.errors.any(
-    (error) =>
-        error.code == 'AUTH_EXPIRED' ||
-        error.code == 'AUTH_MISSING' ||
-        error.code == 'CREDENTIAL_UNREADABLE' ||
-        error.code == 'PERMISSION_DENIED',
-  );
-
   @override
   void dispose() {
     _disposed = true;
     _timer?.cancel();
     _updateTimer?.cancel();
+    _initRetryTimer?.cancel();
     unawaited(_api.close());
     super.dispose();
   }

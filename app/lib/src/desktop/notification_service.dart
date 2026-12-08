@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:local_notifier/local_notifier.dart';
 import 'package:quota_deck_models/quota_deck_models.dart';
 
+import '../state/error_codes.dart';
+
 /// Mensagem pronta para o sistema operacional.
 class NotificationMessage {
   const NotificationMessage({required this.title, required this.body});
@@ -69,8 +71,16 @@ class NotificationPolicy {
 
   final Map<String, _SeenWindow> _state = {};
 
-  static String _key(ProviderSnapshot snapshot, QuotaWindow window) =>
-      '${snapshot.provider.wireName}|${window.id}';
+  /// Chave do dedupe. Inclui a superfície: Desktop e CLI do mesmo provedor
+  /// podem ter a mesma janela (`five_hour`) com usos diferentes. Sem
+  /// superfície mantém o formato antigo, para não perder o estado já salvo.
+  static String _key(ProviderSnapshot snapshot, QuotaWindow window) {
+    final surface = snapshot.surface;
+    final provider = surface == null
+        ? snapshot.provider.wireName
+        : '${snapshot.provider.wireName}@${surface.wireName}';
+    return '$provider|${window.id}';
+  }
 
   List<NotificationMessage> evaluate({
     required SnapshotEnvelope envelope,
@@ -81,7 +91,10 @@ class NotificationPolicy {
 
     for (final snapshot in envelope.results) {
       if (!config.isEnabled(snapshot.provider)) continue;
-      if (snapshot.stale || snapshot.errors.isNotEmpty) continue;
+      // Só pula o que não tem dado confiável: erro de autenticação (a janela
+      // não é do usuário atual) ou snapshot sem janelas. Um 429/erro de rede
+      // com janelas válidas (cache) ainda deve avisar ao cruzar o limiar.
+      if (snapshot.windows.isEmpty || hasAuthError(snapshot)) continue;
       for (final window in snapshot.windows) {
         final visibility = config.visibilityFor(snapshot.provider, window.id);
         if (visibility == WindowVisibility.hidden) continue;
@@ -245,9 +258,9 @@ class NotificationStateStore {
       await f.parent.create(recursive: true);
       final tmp = File('${f.path}.tmp');
       await tmp.writeAsString(jsonEncode(policy.toJson()), flush: true);
-      if (await f.exists()) {
-        await f.delete();
-      }
+      // `rename` substitui o destino de forma atômica (MoveFileEx com
+      // REPLACE_EXISTING no Windows, rename(2) no POSIX). Apagar antes abria
+      // uma janela em que uma queda deixava o estado sem arquivo nenhum.
       await tmp.rename(f.path);
       if (!Platform.isWindows) {
         try {

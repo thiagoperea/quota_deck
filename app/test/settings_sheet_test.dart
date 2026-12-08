@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -49,7 +51,68 @@ Future<void> _pumpSheet(WidgetTester tester, AppState state) async {
   await tester.pumpAndSettle();
 }
 
+/// Refresh que só termina quando o teste manda.
+class _SlowRefreshApi extends FakeQuotaApi {
+  _SlowRefreshApi()
+    : super(
+        config: AppConfig.defaults().copyWith(theme: 'dark', refreshSeconds: 0),
+      );
+
+  Completer<void>? gate;
+
+  @override
+  Future<SnapshotEnvelope> refresh({ProviderId? provider}) async {
+    final pending = gate;
+    if (pending != null) await pending.future;
+    return super.refresh(provider: provider);
+  }
+}
+
 void main() {
+  testWidgets('salvar fecha o sheet sem esperar o refresh completo', (
+    tester,
+  ) async {
+    final api = _SlowRefreshApi();
+    final state = AppState(api);
+    await state.initialize();
+    await state.detectProviders();
+    await _pumpSheet(tester, state);
+
+    api.gate = Completer<void>();
+    await tester.ensureVisible(find.byKey(const Key('settings-refresh-120')));
+    await tester.tap(find.byKey(const Key('settings-refresh-120')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('settings-save')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('settings-save')), findsNothing);
+    expect(state.refreshing, isTrue, reason: 'refresh segue em segundo plano');
+    expect(state.config.refreshSeconds, 120);
+
+    api.gate!.complete();
+    await tester.pumpAndSettle();
+    expect(state.refreshing, isFalse);
+    state.dispose();
+  });
+
+  testWidgets('preview de tema descartado volta ao tema salvo', (tester) async {
+    final state = await _state();
+    await _pumpSheet(tester, state);
+
+    await tester.ensureVisible(find.byKey(const Key('settings-theme-light')));
+    await tester.tap(find.byKey(const Key('settings-theme-light')));
+    await tester.pump();
+    expect(state.themeMode, ThemeMode.light);
+    expect(state.config.theme, 'dark', reason: 'preview não toca no config');
+
+    await tester.tap(find.byKey(const Key('settings-close')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings-discard')));
+    await tester.pumpAndSettle();
+    expect(state.themeMode, ThemeMode.dark);
+    state.dispose();
+  });
+
   testWidgets('SettingsSheet alterna provedor, refresh e salva', (
     tester,
   ) async {

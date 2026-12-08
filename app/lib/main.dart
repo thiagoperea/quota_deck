@@ -25,18 +25,32 @@ Future<void> main(List<String> args) async {
   await windowManager.ensureInitialized();
   final startHidden = launchedAtStartup(args);
 
+  // A segunda instância pode chegar antes do AppState existir.
+  AppState? stateRef;
   final single = SingleInstance(
     port: 47831,
     onShow: () async {
-      await ensureWindowOnScreen();
-      await windowManager.show();
-      await windowManager.focus();
+      final current = stateRef;
+      if (current == null) {
+        await ensureWindowOnScreen();
+        await windowManager.show();
+        await windowManager.focus();
+        return;
+      }
+      // Mesmo caminho do menu da bandeja: marca a janela como ativa (volta o
+      // polling normal) e desfaz o modo mini e as travas de tamanho.
+      await showFromSecondInstance(current);
     },
   );
   final isFirst = await single.acquire();
-  if (!isFirst && await single.notifyExisting()) {
-    // Já existe uma instância: pede foco e encerra esta.
-    exit(0);
+  if (!isFirst) {
+    // `--startup` (login do sistema / `launchctl load`) não deve abrir a
+    // janela da instância que já roda: só confirma que ela existe e sai.
+    final ours = await single.notifyExisting(show: !startHidden);
+    if (ours) exit(0);
+    // A porta é de outro programa (ou de outro usuário): segue sem a
+    // garantia de instância única em vez de encerrar em silêncio.
+    debugPrint('Instância única indisponível; iniciando normalmente.');
   }
 
   final QuotaApi api = LocalQuotaApi();
@@ -50,8 +64,14 @@ Future<void> main(List<String> args) async {
     notifier: notifications,
     notificationStore: NotificationStateStore(paths.notificationsFile),
     updateService: UpdateService(),
+    updateDismissalStore: UpdateDismissalStore(
+      File(
+        '${paths.dataDir.path}${Platform.pathSeparator}update_dismissed.json',
+      ),
+    ),
     onRequestNotificationPermission: notifications.requestPermission,
   );
+  stateRef = state;
   notifications.onTap = () async {
     // Não encolhe o dashboard aberto: só abre o mini se a janela estiver oculta.
     if (await windowManager.isVisible()) {

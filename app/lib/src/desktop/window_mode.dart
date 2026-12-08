@@ -76,6 +76,42 @@ Future<void> openCompactWindow(AppState state) async {
   await _raise();
 }
 
+/// O que fazer quando outra execução do app pede para mostrar a janela.
+enum MainWindowRestore {
+  /// Janela completa já aberta: só traz para frente, sem redimensionar.
+  raise,
+
+  /// Oculta, minimizada para a bandeja ou no modo mini: abre o layout
+  /// compacto padrão (o mesmo do primeiro start).
+  openCompact,
+}
+
+/// Decisão pura (testável) para [showFromSecondInstance].
+MainWindowRestore mainWindowRestoreFor({
+  required bool miniMode,
+  required bool visible,
+}) => !miniMode && visible
+    ? MainWindowRestore.raise
+    : MainWindowRestore.openCompact;
+
+/// Segunda execução do app pediu foco. Passa pelo mesmo caminho do menu da
+/// bandeja: `setWindowActive(true)` e saída do modo mini/travas de tamanho.
+Future<void> showFromSecondInstance(AppState state) async {
+  var visible = false;
+  try {
+    if (await windowManager.isMinimized()) await windowManager.restore();
+    visible = await windowManager.isVisible();
+  } catch (_) {}
+  switch (mainWindowRestoreFor(miniMode: state.miniMode, visible: visible)) {
+    case MainWindowRestore.raise:
+      state.setWindowActive(true);
+      await ensureWindowOnScreen();
+      await _raise();
+    case MainWindowRestore.openCompact:
+      await openCompactWindow(state);
+  }
+}
+
 Future<void> hideToTray(AppState state) async {
   state.setWindowActive(false);
   await windowManager.hide();

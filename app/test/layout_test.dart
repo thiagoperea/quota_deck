@@ -266,7 +266,7 @@ void main() {
   testWidgets('erro de carga não abre o assistente por cima do erro', (
     tester,
   ) async {
-    await _pumpApp(
+    final state = await _pumpApp(
       tester,
       compact: true,
       size: const Size(420, 900),
@@ -280,6 +280,10 @@ void main() {
       findsWidgets,
     );
     expect(tester.takeException(), isNull);
+    // Falha no carregamento agenda nova tentativa com backoff e o polling;
+    // encerra os timers antes da checagem de timers pendentes do teste.
+    expect(state.hasPendingInitRetry, isTrue);
+    await state.shutdown();
   });
 
   testWidgets('fechar o assistente marca o onboarding como concluído', (

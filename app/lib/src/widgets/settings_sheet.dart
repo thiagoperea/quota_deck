@@ -42,6 +42,15 @@ class _SettingsSheetState extends State<SettingsSheet> {
 
   static const _refreshOptions = [30, 60, 120];
 
+  @override
+  void dispose() {
+    // Fechou sem salvar (arrastar, Esc, voltar): o preview não pode ficar.
+    // Fora do frame atual, porque notificar durante o unmount é proibido.
+    final state = widget.state;
+    scheduleMicrotask(state.clearThemePreview);
+    super.dispose();
+  }
+
   bool get _dirty =>
       jsonEncode(_config.toJson()) != jsonEncode(_initial.toJson());
 
@@ -88,8 +97,9 @@ class _SettingsSheetState extends State<SettingsSheet> {
     }
     final messenger = ScaffoldMessenger.of(context);
     final warning = widget.state.error;
-    await widget.state.refresh();
-    if (!mounted) return;
+    // A leitura nova roda em segundo plano: esperar um refresh completo
+    // (vários provedores, rede) deixava o sheet travado em "salvando".
+    unawaited(widget.state.refresh());
     setState(() {
       _saving = false;
       _initial = _config;
@@ -106,7 +116,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
   }
 
   Future<void> _discardAndPop() async {
-    widget.state.applyThemePreview(_initial.theme);
+    widget.state.clearThemePreview();
     setState(() {
       _config = _initial;
       _allowPop = true;

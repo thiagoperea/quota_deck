@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 /// Registra/remove o QuotaDeck da inicialização automática do sistema.
 ///
 /// Windows: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
@@ -10,7 +12,8 @@ import 'dart:io';
 class StartupService {
   static const _runKey = r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run';
   static const _valueName = 'QuotaDeck';
-  static const _launchAgent = 'com.quotaDeck.app.plist';
+  static const _launchAgentLabel = 'com.quotaDeck.app';
+  static const _launchAgent = '$_launchAgentLabel.plist';
   static const _linuxDesktop = 'quota-deck.desktop';
 
   static Future<bool> setEnabled(bool enabled) async {
@@ -49,8 +52,23 @@ class StartupService {
 
   static Future<bool> _setWindows(bool enabled) async {
     if (!enabled) {
-      await Process.run('reg', ['delete', _runKey, '/v', _valueName, '/f']);
-      return true;
+      final result = await Process.run('reg', [
+        'delete',
+        _runKey,
+        '/v',
+        _valueName,
+        '/f',
+      ]);
+      if (result.exitCode == 0) return true;
+      // `reg delete` também falha quando o valor já não existe: isso é
+      // sucesso. Qualquer outra falha (permissão, política) não é.
+      final query = await Process.run('reg', [
+        'query',
+        _runKey,
+        '/v',
+        _valueName,
+      ]);
+      return query.exitCode != 0;
     }
     final command = '"${Platform.resolvedExecutable}" --startup';
     final result = await Process.run('reg', [
@@ -72,21 +90,16 @@ class StartupService {
     return File('$home/Library/LaunchAgents/$_launchAgent');
   }
 
-  static Future<bool> _setMacOs(bool enabled) async {
-    final file = _macPlist;
-    if (!enabled) {
-      await Process.run('launchctl', ['unload', '-w', file.path]);
-      if (await file.exists()) await file.delete();
-      return true;
-    }
-    await file.parent.create(recursive: true);
-    final exe = _xmlEscape(Platform.resolvedExecutable);
-    await file.writeAsString('''<?xml version="1.0" encoding="UTF-8"?>
+  /// Conteúdo do LaunchAgent para [executable].
+  @visibleForTesting
+  static String macLaunchAgentPlist(String executable) {
+    final exe = _xmlEscape(executable);
+    return '''<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.quotaDeck.app</string>
+  <string>$_launchAgentLabel</string>
   <key>ProgramArguments</key>
   <array>
     <string>$exe</string>
@@ -96,14 +109,88 @@ class StartupService {
   <true/>
 </dict>
 </plist>
-''');
-    await Process.run('launchctl', ['load', '-w', file.path]);
-    return true;
+''';
+  }
+
+  /// O que fazer no macOS para chegar ao estado [enabled].
+  ///
+  /// O app reaplica a preferência a cada abertura. Antes isso rodava
+  /// `launchctl load` toda vez — e, com `RunAtLoad`, cada load inicia outra
+  /// cópia do app. Agora só há load quando o plist muda de fato, e unload só
+  /// quando havia algo instalado.
+  @visibleForTesting
+  static MacLaunchAgentPlan planMacLaunchAgent({
+    required bool enabled,
+    required String? existingContent,
+    required String desiredContent,
+  }) {
+    if (!enabled) {
+      return existingContent == null
+          ? MacLaunchAgentPlan.nothing
+          : MacLaunchAgentPlan.unloadAndDelete;
+    }
+    if (existingContent == desiredContent) return MacLaunchAgentPlan.nothing;
+    return existingContent == null
+        ? MacLaunchAgentPlan.writeAndLoad
+        : MacLaunchAgentPlan.rewriteAndReload;
+  }
+
+  static Future<bool> _setMacOs(bool enabled) async {
+    final file = _macPlist;
+    String? existing;
+    if (await file.exists()) {
+      try {
+        existing = await file.readAsString();
+      } catch (_) {
+        existing = '';
+      }
+    }
+    final desired = macLaunchAgentPlist(Platform.resolvedExecutable);
+    switch (planMacLaunchAgent(
+      enabled: enabled,
+      existingContent: existing,
+      desiredContent: desired,
+    )) {
+      case MacLaunchAgentPlan.nothing:
+        return true;
+      case MacLaunchAgentPlan.unloadAndDelete:
+        await Process.run('launchctl', ['unload', '-w', file.path]);
+        if (await file.exists()) await file.delete();
+        return !await file.exists();
+      case MacLaunchAgentPlan.rewriteAndReload:
+        await Process.run('launchctl', ['unload', file.path]);
+        await file.writeAsString(desired, flush: true);
+        // A cópia iniciada pelo `RunAtLoad` chega com `--startup`, encontra
+        // esta instância e sai sem abrir janela (ver main.dart).
+        await Process.run('launchctl', ['load', '-w', file.path]);
+        return true;
+      case MacLaunchAgentPlan.writeAndLoad:
+        await file.parent.create(recursive: true);
+        await file.writeAsString(desired, flush: true);
+        await Process.run('launchctl', ['load', '-w', file.path]);
+        return true;
+    }
   }
 
   static File get _linuxAutostart {
     final home = Platform.environment['HOME'] ?? '';
     return File('$home/.config/autostart/$_linuxDesktop');
+  }
+
+  /// Argumento `Exec=` entre aspas conforme a Desktop Entry Specification.
+  ///
+  /// Dentro de aspas, `"`, `` ` ``, `$` e `\` precisam de `\`; depois disso a
+  /// regra geral de strings do arquivo dobra cada `\` (um `\` literal vira
+  /// `\\\\`). `%` é field code e vira `%%`.
+  @visibleForTesting
+  static String desktopExecArgument(String value) {
+    final quoted = value
+        .replaceAll(r'\', r'\\')
+        .replaceAll('"', r'\"')
+        .replaceAll('`', r'\`')
+        .replaceAll(r'$', r'\$');
+    final stringEscaped = quoted.replaceAll(r'\', r'\\');
+    return '"${stringEscaped.replaceAll('%', '%%')}"';
   }
 
   static Future<bool> _setLinux(bool enabled) async {
@@ -113,12 +200,12 @@ class StartupService {
       return true;
     }
     await file.parent.create(recursive: true);
-    final exe = Platform.resolvedExecutable.replaceAll('"', r'\"');
+    final exe = desktopExecArgument(Platform.resolvedExecutable);
     await file.writeAsString('''[Desktop Entry]
 Type=Application
 Name=QuotaDeck
 Comment=Painel local de quotas dos provedores de IA
-Exec="$exe" --startup
+Exec=$exe --startup
 Terminal=false
 X-GNOME-Autostart-enabled=true
 ''');
@@ -130,4 +217,12 @@ X-GNOME-Autostart-enabled=true
       .replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;')
       .replaceAll('"', '&quot;');
+}
+
+/// Ação necessária no LaunchAgent do macOS.
+enum MacLaunchAgentPlan {
+  nothing,
+  writeAndLoad,
+  rewriteAndReload,
+  unloadAndDelete,
 }

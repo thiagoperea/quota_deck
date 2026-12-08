@@ -10,6 +10,7 @@ import '../widgets/provider_card.dart';
 import '../widgets/provider_wizard.dart';
 import '../widgets/quota_bar.dart';
 import '../widgets/settings_sheet.dart';
+import '../state/error_codes.dart';
 
 /// Popover compacto aberto pelo clique na bandeja.
 ///
@@ -365,13 +366,7 @@ class _MiniProviderRowState extends State<_MiniProviderRow> {
 
   ProviderSnapshot get snapshot => widget.snapshot;
 
-  bool get _authError => snapshot.errors.any(
-    (error) =>
-        error.code == 'AUTH_EXPIRED' ||
-        error.code == 'AUTH_MISSING' ||
-        error.code == 'CREDENTIAL_UNREADABLE' ||
-        error.code == 'PERMISSION_DENIED',
-  );
+  bool get _authError => hasAuthError(snapshot);
 
   @override
   Widget build(BuildContext context) {

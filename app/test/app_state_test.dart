@@ -1,16 +1,22 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fake_api.dart';
+import 'support/review_apis.dart';
 
 import 'package:quota_deck/src/api/quota_api.dart';
+import 'package:quota_deck/src/desktop/update_service.dart';
 import 'package:quota_deck/src/state/app_state.dart';
+import 'package:quota_deck/src/state/envelope_merge.dart';
 import 'package:quota_deck_models/quota_deck_models.dart';
 
 /// API controlada para provar que refreshes concorrentes não são descartados.
 class _GatedApi implements QuotaApi {
   int refreshCalls = 0;
+  final List<ProviderId?> refreshedProviders = [];
   final List<Completer<void>> gates = [];
 
   SnapshotEnvelope _envelope() => SnapshotEnvelope(
@@ -46,6 +52,7 @@ class _GatedApi implements QuotaApi {
   @override
   Future<SnapshotEnvelope> refresh({ProviderId? provider}) async {
     refreshCalls += 1;
+    refreshedProviders.add(provider);
     final gate = Completer<void>();
     gates.add(gate);
     await gate.future;
@@ -125,7 +132,59 @@ class _AuthMismatchApi extends FakeQuotaApi {
   }
 }
 
+class _FixedUpdateService extends UpdateService {
+  String version = '9.0.0';
+
+  @override
+  Future<UpdateInfo?> check({
+    required String currentVersion,
+    Duration timeout = const Duration(seconds: 8),
+  }) async => UpdateInfo(
+    version: version,
+    url: 'https://github.com/thiagoperea/quota_deck/releases/tag/v$version',
+  );
+}
+
 void main() {
+  test('banner de update dispensado não volta para a mesma versão', () async {
+    final dir = await Directory.systemTemp.createTemp('qdeck_dismiss_');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = UpdateDismissalStore(
+      File('${dir.path}${Platform.pathSeparator}update_dismissed.json'),
+    );
+    final service = _FixedUpdateService();
+
+    final first = AppState(
+      FakeQuotaApi(),
+      updateService: service,
+      updateDismissalStore: store,
+    );
+    addTearDown(first.dispose);
+    await first.checkForUpdates(force: true);
+    expect(first.update?.version, '9.0.0');
+    first.dismissUpdate();
+    expect(first.update, isNull);
+    // A gravação é em segundo plano: espera o arquivo aparecer.
+    for (var i = 0; i < 100 && await store.load() == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+
+    // Nova execução do app: mesma versão continua dispensada.
+    final second = AppState(
+      FakeQuotaApi(),
+      updateService: service,
+      updateDismissalStore: store,
+    );
+    addTearDown(second.dispose);
+    await second.checkForUpdates(force: true);
+    expect(second.update, isNull);
+
+    // Versão mais nova volta a avisar.
+    service.version = '9.1.0';
+    await second.checkForUpdates(force: true);
+    expect(second.update?.version, '9.1.0');
+  });
+
   test('initialize carrega summary, configurações e histórico', () async {
     final api = FakeQuotaApi();
     final state = AppState(api);
@@ -385,4 +444,335 @@ void main() {
       expect(opencode!.authenticated, isTrue);
     },
   );
+
+  group('refresh de um provedor', () {
+    test('o fake espelha o core: devolve só o provedor pedido', () async {
+      final api = FakeQuotaApi();
+      final partial = await api.refresh(provider: ProviderId.codex);
+      expect(partial.results.map((s) => s.provider).toSet(), {
+        ProviderId.codex,
+      });
+    });
+
+    test('mantém os outros provedores no envelope', () async {
+      final api = FakeQuotaApi();
+      final state = AppState(api);
+      addTearDown(state.dispose);
+      await state.initialize();
+      final order = [
+        for (final snapshot in state.envelope!.results) snapshot.provider,
+      ];
+      final claudeBefore = state.envelope!.byProvider(ProviderId.claude)!;
+      final opencodeBefore = state.envelope!.byProvider(ProviderId.opencode)!;
+
+      await state.refresh(provider: ProviderId.opencode);
+
+      expect(state.error, isNull);
+      expect([
+        for (final snapshot in state.envelope!.results) snapshot.provider,
+      ], order);
+      expect(state.visibleSnapshots, hasLength(4));
+      expect(
+        state.envelope!.byProvider(ProviderId.claude)!.fetchedAt,
+        claudeBefore.fetchedAt,
+      );
+      expect(
+        state.envelope!
+            .byProvider(ProviderId.opencode)!
+            .fetchedAt
+            .isAfter(opencodeBefore.fetchedAt),
+        isTrue,
+      );
+    });
+
+    test('merge refaz os erros e preserva erros globais', () {
+      ProviderSnapshot snap(ProviderId id, {List<QdeckErrorInfo>? errors}) =>
+          ProviderSnapshot(
+            provider: id,
+            account: AccountInfo(label: id.displayName),
+            windows: const [],
+            source: 'test',
+            fetchedAt: DateTime.utc(2026, 1, 1),
+            errors: errors ?? const [],
+          );
+      const global = QdeckErrorInfo(code: 'CONFIG', message: 'global');
+      const oldCodex = QdeckErrorInfo(code: 'NETWORK', message: 'offline');
+      const newCodex = QdeckErrorInfo(code: 'AUTH_EXPIRED', message: '401');
+      const claudeErr = QdeckErrorInfo(code: 'RATE_LIMITED', message: '429');
+      final previous = SnapshotEnvelope(
+        generatedAt: DateTime.utc(2026, 1, 1),
+        results: [
+          snap(ProviderId.claude, errors: [claudeErr]),
+          snap(ProviderId.codex, errors: [oldCodex]),
+          snap(ProviderId.opencode),
+        ],
+        errors: const [global, claudeErr, oldCodex],
+      );
+      final fresh = SnapshotEnvelope(
+        generatedAt: DateTime.utc(2026, 1, 2),
+        results: [
+          snap(ProviderId.codex, errors: [newCodex]),
+        ],
+        errors: const [newCodex],
+      );
+
+      final merged = mergeRefreshedEnvelope(
+        previous: previous,
+        fresh: fresh,
+        provider: ProviderId.codex,
+      );
+
+      expect(merged.generatedAt, DateTime.utc(2026, 1, 2));
+      expect(
+        [for (final s in merged.results) s.provider],
+        [ProviderId.claude, ProviderId.codex, ProviderId.opencode],
+      );
+      expect(merged.byProvider(ProviderId.codex)!.errors, [newCodex]);
+      expect(merged.errors.map((e) => e.code), [
+        'CONFIG',
+        'RATE_LIMITED',
+        'AUTH_EXPIRED',
+      ]);
+
+      // Refresh completo substitui tudo.
+      expect(
+        mergeRefreshedEnvelope(
+          previous: previous,
+          fresh: fresh,
+          provider: null,
+        ),
+        same(fresh),
+      );
+    });
+  });
+
+  group('fila de refresh', () {
+    test('refresh completo pendente não é rebaixado por um parcial', () async {
+      final api = _GatedApi();
+      final state = AppState(api);
+      addTearDown(state.dispose);
+      await state.initialize();
+
+      final first = state.refresh(provider: ProviderId.claude);
+      await Future<void>.delayed(Duration.zero);
+      final full = state.refresh();
+      final single = state.refresh(provider: ProviderId.codex);
+      api.gates.first.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(api.refreshedProviders, [ProviderId.claude, null]);
+
+      api.gates.last.complete();
+      await Future.wait([first, full, single]);
+      expect(api.refreshedProviders, [ProviderId.claude, null]);
+      expect(state.refreshing, isFalse);
+    });
+
+    test('pedidos parciais distintos são todos atendidos', () async {
+      final api = _GatedApi();
+      final state = AppState(api);
+      addTearDown(state.dispose);
+      await state.initialize();
+
+      final first = state.refresh(provider: ProviderId.claude);
+      await Future<void>.delayed(Duration.zero);
+      final a = state.refresh(provider: ProviderId.codex);
+      final b = state.refresh(provider: ProviderId.opencode);
+      for (var i = 0; i < 50 && state.refreshing; i++) {
+        for (final gate in api.gates) {
+          if (!gate.isCompleted) gate.complete();
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      await Future.wait([first, a, b]);
+      expect(api.refreshedProviders, [
+        ProviderId.claude,
+        ProviderId.codex,
+        ProviderId.opencode,
+      ]);
+    });
+  });
+
+  group('configuração', () {
+    test('detecção grava pela fila, sobre a escolha mais recente', () async {
+      final api = ScriptedApi(
+        installedProviders: {ProviderId.opencode, ProviderId.codex},
+        config: AppConfig.defaults().copyWith(
+          onboardingCompleted: true,
+          refreshSeconds: 0,
+          providers: const {
+            'opencode': false,
+            'codex': true,
+            'antigravity': true,
+            'claude': true,
+          },
+        ),
+      );
+      final state = AppState(api);
+      addTearDown(state.dispose);
+      await state.initialize();
+      await state.detectProviders();
+
+      api.saveGate = Completer<void>();
+      final userSave = state.saveSettings(
+        state.config.copyWith(
+          refreshSeconds: 120,
+          providers: {...state.config.providers, 'claude': false},
+        ),
+      );
+      final detection = state.redetect();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      api.saveGate!.complete();
+      api.saveGate = null;
+      await Future.wait([userSave, detection]);
+
+      expect(api.maxConcurrentSaves, 1, reason: 'gravações em série');
+      final persisted = await api.fetchSettings();
+      expect(persisted.refreshSeconds, 120, reason: 'escolha do usuário');
+      expect(persisted.isEnabled(ProviderId.claude), isFalse);
+      expect(persisted.isEnabled(ProviderId.opencode), isTrue);
+      expect(state.config.refreshSeconds, 120);
+      expect(state.config.isEnabled(ProviderId.opencode), isTrue);
+    });
+
+    test('preview de tema não altera nem persiste o config', () async {
+      final api = ScriptedApi(
+        installedProviders: {ProviderId.opencode},
+        config: AppConfig.defaults().copyWith(
+          theme: 'dark',
+          onboardingCompleted: true,
+          refreshSeconds: 0,
+          providers: const {'opencode': false},
+        ),
+      );
+      final state = AppState(api);
+      addTearDown(state.dispose);
+      await state.initialize();
+      await state.detectProviders();
+
+      state.applyThemePreview('light');
+      expect(state.themeMode, ThemeMode.light);
+      expect(state.config.theme, 'dark');
+
+      // Uma gravação em segundo plano enquanto o preview está ativo.
+      await state.redetect();
+      expect(api.savedConfigs, isNotEmpty);
+      expect(api.savedConfigs.every((c) => c.theme == 'dark'), isTrue);
+      expect(state.themeMode, ThemeMode.light);
+
+      state.clearThemePreview();
+      expect(state.themeMode, ThemeMode.dark);
+    });
+  });
+
+  group('initialize', () {
+    test(
+      'falha inicial agenda nova tentativa e polling; carrega dedupe',
+      () async {
+        final store = CountingNotificationStore();
+        final api = ScriptedApi(summaryFailures: 1);
+        final state = AppState(
+          api,
+          notificationStore: store,
+          initRetryBaseDelay: const Duration(milliseconds: 20),
+        );
+        addTearDown(state.dispose);
+
+        await state.initialize();
+        expect(state.error, contains('Falha simulada'));
+        expect(store.loads, 1, reason: 'dedupe carregado mesmo com falha');
+        expect(state.hasPendingInitRetry, isTrue);
+        expect(state.isPolling, isTrue);
+
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(api.summaryCalls, 2);
+        expect(state.error, isNull);
+        expect(state.hasData, isTrue);
+        expect(state.hasPendingInitRetry, isFalse);
+        expect(store.loads, 1, reason: 'não recarrega o dedupe');
+      },
+    );
+  });
+
+  group('janela oculta', () {
+    test('sem notificações ainda lê devagar para a bandeja', () async {
+      var now = DateTime(2026, 12, 1, 12);
+      final api = ScriptedApi(
+        config: AppConfig.defaults().copyWith(
+          onboardingCompleted: true,
+          notificationsEnabled: false,
+          refreshSeconds: 60,
+        ),
+      );
+      final state = AppState(api, clock: () => now);
+      addTearDown(state.dispose);
+      await state.initialize();
+      state.setWindowActive(false);
+      final base = api.refreshCalls;
+
+      now = now.add(const Duration(minutes: 5));
+      state.pollTick();
+      expect(api.refreshCalls, base, reason: 'oculta: intervalo lento');
+
+      now = now.add(const Duration(minutes: 11));
+      state.pollTick();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(api.refreshCalls, base + 1);
+
+      now = now.add(const Duration(minutes: 1));
+      state.pollTick();
+      expect(api.refreshCalls, base + 1);
+    });
+
+    test('mostrar a janela não força leitura se a última foi agora', () async {
+      var now = DateTime(2026, 12, 1, 12);
+      final api = ScriptedApi(
+        config: AppConfig.defaults().copyWith(
+          onboardingCompleted: true,
+          refreshSeconds: 0,
+        ),
+      );
+      final state = AppState(api, clock: () => now);
+      addTearDown(state.dispose);
+      await state.initialize();
+      final base = api.refreshCalls;
+
+      state.setWindowActive(false);
+      now = now.add(const Duration(seconds: 10));
+      state.setWindowActive(true);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(api.refreshCalls, base);
+
+      state.setWindowActive(false);
+      now = now.add(const Duration(minutes: 2));
+      state.setWindowActive(true);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(api.refreshCalls, base + 1);
+    });
+  });
+
+  test('travessia com a janela ativa é registrada sem toast', () async {
+    final api = SingleWindowApi(used: 85);
+    final notifier = RecordingNotifier();
+    final state = AppState(api, notifier: notifier);
+    addTearDown(state.dispose);
+
+    await state.initialize();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(notifier.shown, isEmpty, reason: 'painel à frente: sem toast');
+
+    state.setWindowActive(false);
+    await state.refresh(silent: true);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(
+      notifier.shown,
+      isEmpty,
+      reason: 'o aviso de 85% já foi registrado com a janela aberta',
+    );
+
+    api.used = 97;
+    await state.refresh(silent: true);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(notifier.shown, hasLength(1));
+    expect(notifier.shown.single.title, contains('limite'));
+  });
 }

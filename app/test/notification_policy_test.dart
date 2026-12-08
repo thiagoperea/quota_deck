@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quota_deck/src/desktop/notification_service.dart';
 import 'package:quota_deck_models/quota_deck_models.dart';
@@ -110,7 +112,7 @@ void main() {
     );
   });
 
-  test('não notifica snapshot stale, com erro ou janela oculta', () {
+  test('não notifica erro de autenticação, sem janelas ou janela oculta', () {
     final policy = NotificationPolicy();
     final config = _config().withWindowVisibility(
       ProviderId.claude,
@@ -121,7 +123,14 @@ void main() {
       policy.evaluate(
         envelope: SnapshotEnvelope(
           generatedAt: DateTime.utc(2026, 11, 10, 12),
-          results: [_snapshot(used: 99, stale: true)],
+          results: [
+            _snapshot(
+              used: 99,
+              errors: const [
+                QdeckErrorInfo(code: 'AUTH_EXPIRED', message: '401'),
+              ],
+            ),
+          ],
         ),
         config: _config(),
       ),
@@ -132,8 +141,12 @@ void main() {
         envelope: SnapshotEnvelope(
           generatedAt: DateTime.utc(2026, 11, 10, 12),
           results: [
-            _snapshot(
-              used: 99,
+            ProviderSnapshot(
+              provider: ProviderId.claude,
+              account: const AccountInfo(label: 'Claude'),
+              windows: const [],
+              source: 'test',
+              fetchedAt: DateTime.utc(2026, 11, 10, 12),
               errors: const [
                 QdeckErrorInfo(code: 'NETWORK', message: 'offline'),
               ],
@@ -148,5 +161,81 @@ void main() {
       policy.evaluate(envelope: _envelope(used: 99), config: config),
       isEmpty,
     );
+  });
+
+  test('429 ou dado stale com janelas válidas ainda avisa', () {
+    final rateLimited = NotificationPolicy().evaluate(
+      envelope: SnapshotEnvelope(
+        generatedAt: DateTime.utc(2026, 11, 10, 12),
+        results: [
+          _snapshot(
+            used: 97,
+            stale: true,
+            errors: const [
+              QdeckErrorInfo(code: 'RATE_LIMITED', message: '429'),
+            ],
+          ),
+        ],
+      ),
+      config: _config(),
+    );
+    expect(rateLimited, hasLength(1));
+    expect(rateLimited.first.title, contains('limite'));
+  });
+
+  test('dedupe separa superfícies do mesmo provedor', () {
+    final policy = NotificationPolicy();
+    final config = _config();
+    final desktop = _snapshot(used: 85)
+        .copyWith(surface: ProviderSurface.desktop);
+    final cli = _snapshot(used: 85).copyWith(surface: ProviderSurface.cli);
+    final messages = policy.evaluate(
+      envelope: SnapshotEnvelope(
+        generatedAt: DateTime.utc(2026, 11, 10, 12),
+        results: [desktop, cli],
+      ),
+      config: config,
+    );
+    // Duas janelas cruzaram: viram um toast agrupado com as duas.
+    expect(messages, hasLength(1));
+    expect(messages.first.title, contains('2 janelas'));
+    expect(
+      policy.toJson().keys,
+      containsAll(['claude@desktop|five_hour', 'claude@cli|five_hour']),
+    );
+  });
+
+  test('estado sem superfície mantém a chave antiga (compatível)', () {
+    final policy = NotificationPolicy(
+      state: {
+        'claude|five_hour': {'warned': true, 'critical': false},
+      },
+    );
+    expect(
+      policy.evaluate(envelope: _envelope(used: 85), config: _config()),
+      isEmpty,
+    );
+  });
+
+  test('gravação do estado substitui o arquivo existente', () async {
+    final dir = await Directory.systemTemp.createTemp('qdeck_notif_');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}${Platform.pathSeparator}notifications.json');
+    await file.writeAsString('{"old|x":{"warned":true}}');
+    final store = NotificationStateStore(file);
+
+    final policy = NotificationPolicy();
+    policy.evaluate(envelope: _envelope(used: 85), config: _config());
+    await store.save(policy);
+
+    expect(await file.exists(), isTrue);
+    expect(
+      await File('${file.path}.tmp').exists(),
+      isFalse,
+      reason: 'o temporário é renomeado por cima do destino',
+    );
+    final loaded = await store.load();
+    expect(loaded.toJson().keys, contains('claude|five_hour'));
+    expect(loaded.toJson().keys, isNot(contains('old|x')));
   });
 }

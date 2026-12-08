@@ -7,6 +7,7 @@ import '../theme.dart';
 import 'quota_bar.dart';
 import 'status_badge.dart';
 import 'surface_chip.dart';
+import '../state/error_codes.dart';
 
 class ProviderAvatar extends StatelessWidget {
   const ProviderAvatar({super.key, required this.provider, this.size = 24});
@@ -102,26 +103,17 @@ class _ProviderCardState extends State<ProviderCard> {
 
   bool get _stale => snapshot.stale || widget.forceStale;
 
-  bool get _isAuthError => snapshot.errors.any(
-    (error) =>
-        error.code == 'AUTH_EXPIRED' ||
-        error.code == 'AUTH_MISSING' ||
-        error.code == 'CREDENTIAL_UNREADABLE' ||
-        error.code == 'PERMISSION_DENIED',
-  );
+  bool get _isAuthError => hasAuthError(snapshot);
 
   QdeckErrorInfo? get _authError {
     for (final error in snapshot.errors) {
-      if (error.code == 'AUTH_EXPIRED' ||
-          error.code == 'AUTH_MISSING' ||
-          error.code == 'CREDENTIAL_UNREADABLE' ||
-          error.code == 'PERMISSION_DENIED') {
-        return error;
-      }
+      if (isAuthError(error)) return error;
     }
     return null;
   }
 
+  // Intencionalmente fora de `authErrorCodes`: `CREDENTIAL_UNREADABLE` também
+  // aparece como detalhe ("Credencial ilegível") além do card de login.
   QdeckErrorInfo? get _otherError {
     for (final error in snapshot.errors) {
       if (error.code != 'AUTH_EXPIRED' &&

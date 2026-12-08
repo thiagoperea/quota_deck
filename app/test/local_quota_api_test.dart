@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quota_deck/src/api/local_quota_api.dart';
+import 'package:quota_deck/src/api/quota_api.dart';
 import 'package:quota_deck_core/quota_deck_core.dart';
 import 'package:quota_deck_models/quota_deck_models.dart';
 
@@ -141,5 +143,120 @@ void main() {
       await worker.close();
       await dir.delete(recursive: true);
     }
+  });
+
+  group('worker resiliente', workerTests);
+}
+
+/// Worker de teste: o comportamento vem do arquivo `mode` no dataDir
+/// (`ok`, `crash` ou `hang`), para que cada isolate novo leia o modo atual.
+void scriptedWorker(List<Object?> args) {
+  final dataDir = args[0] as String;
+  final host = args[1] as SendPort;
+  final requests = ReceivePort();
+  host.send(requests.sendPort);
+  requests.listen((message) {
+    if (message is! Map) return;
+    final id = message['id'];
+    if (message['op'] == 'shutdown') {
+      requests.close();
+      return;
+    }
+    final mode = File('$dataDir${Platform.pathSeparator}mode')
+        .readAsStringSync()
+        .trim();
+    switch (mode) {
+      case 'crash':
+        throw StateError('worker quebrou');
+      case 'hang':
+        return;
+      default:
+        host.send({
+          'id': id,
+          'ok': true,
+          'data': {'config': AppConfig.defaults().toJson(), 'checks': []},
+        });
+    }
+  });
+}
+
+void workerTests() {
+  late Directory dir;
+  late File mode;
+
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('qdeck_worker_script_');
+    mode = File('${dir.path}${Platform.pathSeparator}mode');
+    await mode.writeAsString('ok');
+  });
+
+  tearDown(() async {
+    try {
+      await dir.delete(recursive: true);
+    } catch (_) {}
+  });
+
+  test('chamadas concorrentes criam um único worker', () async {
+    final api = LocalQuotaApi(
+      paths: AppPaths(dir),
+      workerEntrypoint: scriptedWorker,
+    );
+    addTearDown(api.close);
+    await Future.wait([
+      api.fetchSettings(),
+      api.fetchSettings(),
+      api.fetchDoctor(),
+    ]);
+    expect(api.spawnCount, 1);
+  });
+
+  test('worker que quebra falha na hora e é recriado', () async {
+    await mode.writeAsString('crash');
+    final api = LocalQuotaApi(
+      paths: AppPaths(dir),
+      workerEntrypoint: scriptedWorker,
+      callTimeout: const Duration(seconds: 30),
+    );
+    addTearDown(api.close);
+
+    final watch = Stopwatch()..start();
+    await expectLater(api.fetchSettings(), throwsA(isA<ApiException>()));
+    expect(
+      watch.elapsed,
+      lessThan(const Duration(seconds: 10)),
+      reason: 'não pode esperar o timeout da chamada',
+    );
+
+    await mode.writeAsString('ok');
+    final config = await api.fetchSettings();
+    expect(config.refreshSeconds, greaterThan(0));
+    expect(api.spawnCount, 2);
+    expect(api.discardedClients, 1);
+  });
+
+  test('worker travado é encerrado antes de ser descartado', () async {
+    await mode.writeAsString('hang');
+    final api = LocalQuotaApi(
+      paths: AppPaths(dir),
+      workerEntrypoint: scriptedWorker,
+      callTimeout: const Duration(milliseconds: 200),
+    );
+    addTearDown(api.close);
+
+    await expectLater(
+      api.fetchSettings(),
+      throwsA(
+        isA<ApiException>().having(
+          (e) => e.message,
+          'message',
+          contains('demorou'),
+        ),
+      ),
+    );
+    expect(api.discardedClients, 1);
+
+    await mode.writeAsString('ok');
+    await api.fetchSettings();
+    expect(api.spawnCount, 2);
   });
 }
