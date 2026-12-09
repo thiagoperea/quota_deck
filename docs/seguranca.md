@@ -17,7 +17,9 @@ O QuotaDeck lê credenciais locais. A regra é simples: ler o mínimo, guardar o
 
 - **Somente leitura.** O app não escreve credenciais.
 - **Sem refresh OAuth.** Token expirado vira mensagem para abrir a ferramenta original.
-- **Sem telemetria.** Nenhum dado sai da máquina.
+- **Sem telemetria nem servidor intermediário.** A credencial sai da
+  máquina apenas para o endpoint oficial do próprio provedor (ver
+  "Tráfego de rede" abaixo); nenhuma cópia vai para terceiros.
 - **Sem daemon.** O desktop não expõe HTTP nem cria cookie/token. A única
   porta é o socket de instância única: bind em `127.0.0.1:47831`
   (`app/lib/src/desktop/single_instance.dart`), usado apenas para pedir foco
@@ -25,6 +27,21 @@ O QuotaDeck lê credenciais locais. A regra é simples: ler o mínimo, guardar o
 - **Redaction.** Toda mensagem de erro/log que sai do core passa por
   `redact()`; a serialização de `QdeckErrorInfo.toJson` também redige
   `message` e `details`.
+
+## Tráfego de rede
+
+Tudo o que sai da máquina, sem exceção:
+
+| Destino | O que é enviado | Controle |
+|---|---|---|
+| `api.anthropic.com/api/oauth/usage` (Claude) | Access token da sua sessão Claude (leitura de quota) | — (sem a consulta não há quota do Claude) |
+| `chatgpt.com/backend-api/wham/usage` (Codex) | Token da sua sessão Codex (leitura de quota) | idem |
+| `opencode.ai/zen/go/v1/usage` (OpenCode) | Chave da sua conta OpenCode Go (leitura de quota) | idem |
+| `127.0.0.1:<porta>` (Antigravity) | Nada sai da máquina: RPC no loopback para o daemon local | manter o app Antigravity aberto |
+| `api.github.com/repos/thiagoperea/quota_deck/releases/latest` | GET sem credencial e sem dado de uso | Configurações → "Verificar novas versões" (desligável; padrão: 1×/dia) |
+
+Não há analytics, crash reporting nem servidor próprio: nada disso
+existe no código.
 
 ## Credenciais por SO
 

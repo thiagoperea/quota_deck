@@ -64,3 +64,13 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Abrir {#MyAppName}"; Flags: now
 Type: filesandordirs; Name: "{app}"
 ; Atalho criado pelo local_notifier para habilitar toasts no Windows.
 Type: files; Name: "{userprograms}\QuotaDeck.lnk"
+
+[Code]
+; O valor Run criado pelo toggle dentro do app (sem a task do instalador)
+; não é tocado pelo uninsdeletevalue acima — apagar incondicionalmente
+; no uninstall p/ não deixar autostart órfão apontando p/ binário removido.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'QuotaDeck');
+end;

@@ -338,24 +338,40 @@ jobs:
           # (O tarball Linux chama-se quota_deck-linux.tar.gz, sem versão —
           # o glob anterior `quota_deck-*-linux.tar.gz` não casava com ele.)
           (cd release && sha256sum quota_deck-*-windows.zip quota_deck-*-setup.exe quota_deck-linux.tar.gz > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS && cat SHA256SUMS)
+      # Notas do release = seção do CHANGELOG da tag (curada), não a lista
+      # automática de PRs (Ponto 21). O job "verify" já confere que a seção
+      # existe (tool/release_check.dart); aqui extraímos com fallback.
+      - name: Extrair notas do CHANGELOG
+        shell: bash
+        run: |
+          set -e
+          version="${GITHUB_REF_NAME#v}"
+          awk -v ver="$version" 'substr($0, 1, length(ver) + 3) == "## " ver {flag=1; next} /^## /{flag=0} flag' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "Veja o CHANGELOG.md para as notas desta versão." > release-notes.md
+          fi
+          cat >> release-notes.md <<'EOF'
+
+          ---
+
+          **Verificação:** confira os binários com `sha256sum -c SHA256SUMS`
+          (checksums publicados; sem SBOM nem assinatura Authenticode por
+          enquanto, veja SECURITY.md).
+
+          **macOS:** este release não traz binário. Sem Developer ID/
+          notarização, o macOS marca o app baixado como "danificado".
+          Compile localmente:
+
+          ```bash
+          git clone https://github.com/thiagoperea/quota_deck.git
+          cd quota_deck/app && flutter build macos --release
+          ```
+          EOF
+          cat release-notes.md
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           name: QuotaDeck ${{ github.ref_name }}
-          generate_release_notes: true
-          append_body: true
-          body: |
-            **Verificação:** confira os binários com `sha256sum -c SHA256SUMS`
-            (checksums publicados; sem SBOM nem assinatura Authenticode por
-            enquanto, veja SECURITY.md).
-
-            **macOS:** este release não traz binário. Sem Developer ID/
-            notarização, o macOS marca o app baixado como "danificado".
-            Compile localmente:
-
-            ```bash
-            git clone https://github.com/thiagoperea/quota_deck.git
-            cd quota_deck/app && flutter build macos --release
-            ```
+          body_path: release-notes.md
           # macOS fica de fora: sem notarização o Gatekeeper bloqueia o app
           # baixado. O build continua no CI como artefato para os mantenedores.
           files: release/*

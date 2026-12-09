@@ -157,7 +157,7 @@ Funciona também em `https://127.0.0.1:<httpsPort>` com certificado self-signed 
         ]
       },
       {
-        "displayName": "Claude and GPT models",
+        "displayName": "Claude Models",
         "buckets": [
           { "bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 1, "resetTime": "2026-11-15T13:49:33Z" },
           { "bucketId": "3p-5h", "window": "5h", "remainingFraction": 1, "resetTime": "2026-11-08T18:49:33Z" }
