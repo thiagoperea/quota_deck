@@ -4,6 +4,12 @@ extension _ProviderStepView on _ProviderWizardState {
   Widget _providerStep(QdPalette palette, ProviderId provider) {
     final guide = _guideFor(provider);
     final detection = widget.state.detectionFor(provider);
+    // Tudo já conectado: o passo a passo de login vira ruído (pós-P22) —
+    // a detecção é automática, a etapa vira confirmação.
+    final allConnected =
+        detection != null &&
+        detection.surfaces.isNotEmpty &&
+        detection.surfaces.every((s) => s.authenticated);
     final status = _statusFor(provider);
     final enabled = _isEnabled(provider);
     final checking = _checking.contains(provider);
@@ -97,19 +103,21 @@ extension _ProviderStepView on _ProviderWizardState {
             _SurfaceRow(surface: surface),
             const SizedBox(height: 6),
           ],
-        const SizedBox(height: 6),
-        _sectionLabel(palette, 'COMO CONECTAR'),
-        const SizedBox(height: 7),
-        for (var i = 0; i < guide.steps.length; i++) ...[
-          if (i > 0) const SizedBox(height: 6),
-          _GuideStep(number: '${i + 1}', text: guide.steps[i]),
-        ],
-        if (guide.command != null) ...[
-          const SizedBox(height: 10),
-          _CommandBox(
-            command: guide.command!,
-            onCopy: () => _copy(guide.command!),
-          ),
+        if (!allConnected) ...[
+          const SizedBox(height: 6),
+          _sectionLabel(palette, 'COMO CONECTAR'),
+          const SizedBox(height: 7),
+          for (var i = 0; i < guide.steps.length; i++) ...[
+            if (i > 0) const SizedBox(height: 6),
+            _GuideStep(number: '${i + 1}', text: guide.steps[i]),
+          ],
+          if (guide.command != null) ...[
+            const SizedBox(height: 10),
+            _CommandBox(
+              command: guide.command!,
+              onCopy: () => _copy(guide.command!),
+            ),
+          ],
         ],
         const SizedBox(height: 12),
         Row(
@@ -242,9 +250,25 @@ class _SurfaceRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SurfaceChip(
-            surface: surface.surface,
-            authenticated: surface.authenticated,
+          // Texto simples no mesmo tamanho do estado (pós-P22): o pill do
+          // SurfaceChip picotava a hierarquia de labels da etapa.
+          Semantics(
+            label:
+                'Superfície ${surface.surface.label}, '
+                '${surface.authenticated
+                    ? 'conectada'
+                    : surface.installed
+                    ? 'login necessário'
+                    : 'ausente'}',
+            excludeSemantics: true,
+            child: Text(
+              surface.surface.label,
+              style: TextStyle(
+                color: color,
+                fontSize: QdType.meta,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
           const SizedBox(width: 7),
           Expanded(

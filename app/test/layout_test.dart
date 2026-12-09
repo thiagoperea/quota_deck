@@ -662,6 +662,8 @@ void main() {
     await tester.tap(find.byKey(const Key('header-wizard')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('provider-wizard')), findsOneWidget);
+    // Etapa do OpenCode já conectado: sem passo a passo de login (pós-P22).
+    expect(find.text('COMO CONECTAR'), findsNothing);
 
     await tester.tap(find.byKey(const Key('wizard-next')));
     await tester.pumpAndSettle();

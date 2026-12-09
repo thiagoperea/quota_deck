@@ -17,20 +17,19 @@ class _ProviderGuide {
 _ProviderGuide _guideFor(ProviderId provider) => switch (provider) {
   ProviderId.opencode => const _ProviderGuide(
     summary:
-        'Lê o banco local do OpenCode (desktop ou CLI) e consulta a API de uso '
-        'do plano Go/Zen.',
+        'Lê o banco local do OpenCode (desktop ou CLI) e consulta a API de '
+        'uso do seu plano.',
     command: 'opencode',
     steps: [
       'Desktop: abra o OpenCode e faça login na conta certa.',
       'CLI: rode opencode no terminal e faça login.',
-      'O banco fica em ~/.local/share/opencode/opencode.db (ou XDG_DATA_HOME).',
     ],
     hint: 'Desktop e CLI compartilham o mesmo banco.',
   ),
   ProviderId.antigravity => const _ProviderGuide(
     summary:
         'Converte o RPC local do Antigravity (language_server) em janelas de '
-        'quota para Gemini e Claude/GPT.',
+        'quota para Gemini e Claude.',
     steps: [
       'Abra o app Antigravity e faça login.',
       'Mantenha o Antigravity aberto: o QuotaDeck lê o RPC em 127.0.0.1.',

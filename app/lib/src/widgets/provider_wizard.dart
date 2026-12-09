@@ -9,7 +9,6 @@ import '../app.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 import 'provider_card.dart';
-import 'surface_chip.dart';
 import '../state/error_codes.dart';
 
 part 'wizard/step_view.dart';

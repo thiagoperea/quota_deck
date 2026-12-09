@@ -205,10 +205,19 @@ class _SummaryRow extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+                    // Texto simples (pós-P22): pill competia com o nome.
                     for (final surface in surfaces)
-                      SurfaceChip(
-                        surface: surface.surface,
-                        authenticated: surface.authenticated,
+                      Text(
+                        surface.surface.label,
+                        style: TextStyle(
+                          color: surface.authenticated
+                              ? palette.green
+                              : surface.installed
+                              ? palette.yellow
+                              : palette.dim,
+                          fontSize: QdType.meta,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                   ],
                 ),
