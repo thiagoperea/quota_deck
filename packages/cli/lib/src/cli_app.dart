@@ -164,7 +164,7 @@ class QdeckCli {
               const JsonEncoder.withIndent('  ').convert(envelope.toJson()),
             );
           } else {
-            out.writeln(formatSnapshot(envelope, color: color));
+            out.writeln(formatSnapshot(envelope, color: color, config: config));
           }
           // Envelope vazio é "sem dado", não sucesso: script precisa
           // distinguir "nada monitorado" de "tudo ok".
@@ -337,6 +337,7 @@ class QdeckCli {
             subscriptions.add(extra.listen((_) => requestStop()));
           }
 
+          final config = await service.getConfig();
           try {
             var first = true;
             var sawSuccess = false;
@@ -364,7 +365,9 @@ class QdeckCli {
                   out.writeln();
                 }
                 first = false;
-                out.writeln(formatSnapshot(envelope, color: color));
+                out.writeln(
+                  formatSnapshot(envelope, color: color, config: config),
+                );
                 out.writeln(
                   '\nAtualiza a cada ${interval}s · Ctrl+C para sair',
                 );
@@ -408,13 +411,14 @@ class QdeckCli {
         ttlSeconds: ttl,
         lenient: !strict,
         body: (service) async {
+          final config = await service.getConfig();
           // Sem noCache o serviço serve o snapshot em cache enquanto o TTL
           // valer; a rede só é tocada quando ele expira.
           final envelope = await service.snapshot(
             providers: providers,
             noCache: noCache,
           );
-          out.writeln(formatStatusline(envelope));
+          out.writeln(formatStatusline(envelope, config: config));
           if (!strict) return QdeckExitCode.ok;
           return envelope.results.isEmpty
               ? QdeckExitCode.noData

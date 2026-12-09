@@ -923,4 +923,145 @@ void main() {
     expect(text, contains('\x1b['));
     expect(text, contains('Rolling 5h'));
   });
+
+  QuotaWindow win(
+    String id,
+    WindowKind kind,
+    double used, {
+    QuotaStatus status = QuotaStatus.ok,
+    DateTime? resetsAt,
+    SourceKind source = SourceKind.api,
+    String? group,
+  }) => QuotaWindow(
+    id: id,
+    label: id,
+    kind: kind,
+    group: group,
+    usedPercent: used,
+    remainingPercent: 100 - used,
+    resetsAt: resetsAt,
+    status: status,
+    source: source,
+  );
+
+  ProviderSnapshot snap(
+    ProviderId provider,
+    List<QuotaWindow> windows, {
+    bool stale = false,
+  }) => ProviderSnapshot(
+    provider: provider,
+    account: AccountInfo(label: provider.displayName),
+    windows: windows,
+    source: 'test',
+    fetchedAt: DateTime.utc(2026, 11, 8, 15),
+    stale: stale,
+  );
+
+  test(
+    'show: ordem da GUI, oculta fora, status/fonte/reset em pt (Ponto 19)',
+    () {
+      final envelope = SnapshotEnvelope(
+        generatedAt: DateTime.utc(2026, 11, 8, 15),
+        results: [
+          // Ordem crua invertida de propósito: claude antes de opencode,
+          // weekly antes de rolling dentro do opencode.
+          snap(ProviderId.claude, [
+            win('weekly', WindowKind.weekly, 10),
+            win('rolling-5h', WindowKind.rolling, 5),
+          ]),
+          snap(ProviderId.opencode, [
+            win('weekly', WindowKind.weekly, 85, status: QuotaStatus.warning),
+            win('rolling-5h', WindowKind.rolling, 10),
+          ]),
+        ],
+        errors: const [],
+      );
+      final config = AppConfig.defaults().copyWith(
+        providerOrder: ['opencode', 'claude'],
+        windowVisibility: {'claude|weekly': WindowVisibility.hidden},
+      );
+
+      final text = formatSnapshot(envelope, config: config);
+      expect(text.indexOf('OpenCode'), lessThan(text.indexOf('Claude')));
+      // A weekly do Claude (oculta) não aparece: só a do OpenCode.
+      expect('weekly'.allMatches(text).length, 1);
+      // Ordem de leitura: rolling (5h) antes de weekly (7d).
+      expect(text.indexOf('rolling-5h'), lessThan(text.indexOf('weekly')));
+      expect(text, contains('atenção'));
+      expect(text, isNot(contains('warning')));
+      expect(text, contains('não informada'));
+      expect(text, contains('Fontes: API = API do provedor'));
+    },
+  );
+
+  test('statusline: janela curta, stale e oculta fora (Ponto 19)', () {
+    final envelope = SnapshotEnvelope(
+      generatedAt: DateTime.utc(2026, 11, 8, 15),
+      results: [
+        snap(ProviderId.opencode, [
+          win('weekly', WindowKind.weekly, 42, status: QuotaStatus.warning),
+        ], stale: true),
+        snap(ProviderId.claude, [
+          win('weekly', WindowKind.weekly, 99, status: QuotaStatus.limited),
+          win('rolling-5h', WindowKind.rolling, 10),
+        ]),
+      ],
+      errors: const [],
+    );
+    final config = AppConfig.defaults().copyWith(
+      windowVisibility: {'claude|weekly': WindowVisibility.hidden},
+    );
+
+    final line = formatStatusline(envelope, config: config);
+    expect(line, contains('OC 42%·7d~'));
+    expect(line, contains('CL 10%·5h'));
+    expect(line, isNot(contains('99')));
+  });
+
+  test('show agrupa janelas por grupo como o card (Ponto 19)', () {
+    final envelope = SnapshotEnvelope(
+      generatedAt: DateTime.utc(2026, 11, 8, 15),
+      results: [
+        snap(ProviderId.antigravity, [
+          // Ordem crua do servidor: grupos seguidos, weekly antes de 5h.
+          win('gemini-weekly', WindowKind.weekly, 30, group: 'Gemini Models'),
+          win('gemini-5h', WindowKind.rolling, 13, group: 'Gemini Models'),
+          win('claude-weekly', WindowKind.weekly, 27, group: 'Claude Models'),
+          win('claude-5h', WindowKind.rolling, 0, group: 'Claude Models'),
+        ]),
+      ],
+      errors: const [],
+    );
+    final text = formatSnapshot(envelope);
+    final gem5 = text.indexOf('gemini-5h');
+    final gem7 = text.indexOf('gemini-weekly');
+    final cl5 = text.indexOf('claude-5h');
+    final cl7 = text.indexOf('claude-weekly');
+    expect(gem5, lessThan(gem7));
+    expect(gem7, lessThan(cl5));
+    expect(cl5, lessThan(cl7));
+  });
+
+  test('doctor rotula status em pt (Ponto 19)', () {
+    final text = formatDoctor([
+      DoctorCheck(
+        provider: ProviderId.opencode,
+        id: 'db',
+        label: 'Banco',
+        status: DoctorStatus.warn,
+        message: 'atenção',
+      ),
+      DoctorCheck(
+        provider: ProviderId.opencode,
+        id: 'cred',
+        label: 'Credencial',
+        status: DoctorStatus.fail,
+        message: 'falhou',
+      ),
+    ]);
+    expect(text, contains('aviso'));
+    expect(text, contains('falha'));
+    expect(text, isNot(contains('warn')));
+    expect(text, isNot(contains('fail')));
+  });
 }
