@@ -9,29 +9,50 @@ class _SummaryStats extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = QdPalette.of(context);
-    final mostUsed = state.tightest;
+    // KPI 1 = MENOS usado (decisão do usuário no Ponto 15): a maior folga
+    // substitui a menor — ler "72,8%" como folga da pior janela confundia.
+    final leastUsed = state.loosest;
     final nextReset = state.nextReset;
     final available = state.estimatedAvailablePercent;
 
     final resetValue = nextReset == null
         ? '—'
-        : _formatResetValue(nextReset.window.resetsAt!);
+        : _formatWhen(nextReset.window.resetsAt!);
     final resetSubtitle = nextReset == null
         ? 'nada nas próximas 48 h'
         : '${nextReset.snapshot.provider.displayName} · '
+              '${nextReset.window.label} · '
+              '${relativeTime(nextReset.window.resetsAt)}';
+    // Compacto (faxina pós-P4): sem o relativo no subtítulo — quebrava
+    // em 2 linhas; o absoluto no valor já diz quando.
+    final resetSubtitleCompact = nextReset == null
+        ? 'nada nas próximas 48 h'
+        : '${nextReset.snapshot.provider.displayName} · '
               '${nextReset.window.label}';
+    // Cor do KPI (Ponto 13): era amarelo fixo. Agora é o status da janela
+    // que renova; amarelo vira urgência de verdade — reset dentro de
+    // resetSoonMinutes (config, antes órfã na GUI).
+    final resetColor = nextReset == null
+        ? palette.dim
+        : nextReset.window.resetsAt != null &&
+              nextReset.window.resetsAt!.difference(DateTime.now().toUtc()) <=
+                  Duration(minutes: state.config.resetSoonMinutes)
+        ? palette.yellow
+        : QuotaBar.colorFor(context, nextReset.window.status);
 
     final availableValue = available == null
         ? '—'
         : '${formatPercent(available)}%';
-    // A folga é o complemento da janela mais apertada: cor vem do status
-    // dessa janela, a mesma fonte usada pela barra e pelo badge.
-    final availableSubtitle = mostUsed == null
+    // A maior folga é o complemento da janela menos usada: cor vem do
+    // status dessa janela, a mesma fonte usada pela barra e pelo badge.
+    final availableSubtitle = leastUsed == null
         ? 'sem dados para estimar'
-        : '${mostUsed.snapshot.provider.displayName} · ${mostUsed.window.label}';
-    final availableColor = mostUsed == null
+        : '${leastUsed.snapshot.provider.displayName} · '
+              '${leastUsed.window.label} · '
+              '${formatPercent(leastUsed.window.usedPercent)}% usado';
+    final availableColor = leastUsed == null
         ? palette.dim
-        : QuotaBar.colorFor(context, mostUsed.window.status);
+        : QuotaBar.colorFor(context, leastUsed.window.status);
 
     if (compact) {
       // Em telas estreitas ou com fonte ampliada os dois KPIs lado a lado
@@ -40,7 +61,7 @@ class _SummaryStats extends StatelessWidget {
           MediaQuery.sizeOf(context).width < 360 ||
           MediaQuery.textScalerOf(context).scale(1) > 1.2;
       final kpiFolga = _SummaryKpi(
-        label: 'FOLGA',
+        label: 'MAIOR FOLGA',
         value: availableValue,
         subtitle: availableSubtitle,
         color: availableColor,
@@ -48,11 +69,11 @@ class _SummaryStats extends StatelessWidget {
       final kpiReset = _SummaryKpi(
         label: 'PRÓXIMO RESET',
         value: resetValue,
-        subtitle: resetSubtitle,
-        color: palette.yellow,
+        subtitle: resetSubtitleCompact,
+        color: resetColor,
       );
       return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
         decoration: BoxDecoration(
           color: palette.panel2,
           borderRadius: BorderRadius.circular(QdRadius.card),
@@ -83,7 +104,7 @@ class _SummaryStats extends StatelessWidget {
         final cards = [
           _StatCard(
             key: const Key('summary-available'),
-            label: 'Folga da janela mais apertada',
+            label: 'Folga da janela menos usada',
             value: availableValue,
             subtitle: availableSubtitle,
             color: availableColor,
@@ -93,25 +114,17 @@ class _SummaryStats extends StatelessWidget {
             label: 'Próximo reset',
             value: resetValue,
             subtitle: resetSubtitle,
-            color: palette.yellow,
+            color: resetColor,
           ),
         ];
-        if (constraints.maxWidth >= 560) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (var i = 0; i < cards.length; i++) ...[
-                if (i > 0) const SizedBox(width: 12),
-                Expanded(child: cards[i]),
-              ],
-            ],
-          );
-        }
-        return Column(
+        // Não-compacto já exige ≥600 (breakpoint único, Ponto 20): os cards
+        // são sempre lado a lado — o antigo corte aos 560 era inalcançável.
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             for (var i = 0; i < cards.length; i++) ...[
-              if (i > 0) const SizedBox(height: 8),
-              cards[i],
+              if (i > 0) const SizedBox(width: 12),
+              Expanded(child: cards[i]),
             ],
           ],
         );
@@ -121,7 +134,8 @@ class _SummaryStats extends StatelessWidget {
 }
 
 /// Faixa compacta com quem precisa de ação, sem reordenar os cards.
-class _AttentionStrip extends StatelessWidget {
+/// Colapsada mostra os 3 piores; "+N mais" expande com todos (Ponto 12).
+class _AttentionStrip extends StatefulWidget {
   const _AttentionStrip({
     required this.state,
     required this.compact,
@@ -133,11 +147,21 @@ class _AttentionStrip extends StatelessWidget {
   final ValueChanged<ProviderSnapshot> onFocus;
 
   @override
+  State<_AttentionStrip> createState() => _AttentionStripState();
+}
+
+class _AttentionStripState extends State<_AttentionStrip> {
+  bool _expanded = false;
+
+  AppState get state => widget.state;
+  ValueChanged<ProviderSnapshot> get onFocus => widget.onFocus;
+
+  @override
   Widget build(BuildContext context) {
     final palette = QdPalette.of(context);
     final items = state.attentionProviders;
     if (items.isEmpty) return const SizedBox.shrink();
-    final visible = items.take(3).toList(growable: false);
+    final visible = _expanded ? items : items.take(3).toList(growable: false);
     final hidden = items.length - visible.length;
 
     return Container(
@@ -165,13 +189,18 @@ class _AttentionStrip extends StatelessWidget {
                 ),
               ),
               const Spacer(),
-              if (hidden > 0)
-                Text(
-                  '+$hidden',
-                  style: TextStyle(
-                    color: palette.muted,
-                    fontSize: QdType.micro,
+              if (hidden > 0 || _expanded)
+                TextButton(
+                  key: const Key('attention-toggle'),
+                  onPressed: () => setState(() => _expanded = !_expanded),
+                  style: TextButton.styleFrom(
+                    foregroundColor: palette.muted,
+                    minimumSize: const Size(0, 40),
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    textStyle: const TextStyle(fontSize: QdType.micro),
                   ),
+                  child: Text(_expanded ? 'mostrar menos' : '+$hidden mais'),
                 ),
             ],
           ),
@@ -207,9 +236,9 @@ class _AttentionStrip extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      snapshot.worstWindow == null
+                      state.worstRiskWindow(snapshot) == null
                           ? ''
-                          : '${formatPercent(snapshot.worstWindow!.usedPercent)}%',
+                          : '${formatPercent(state.worstRiskWindow(snapshot)!.usedPercent)}% usado',
                       style: TextStyle(
                         color: _attentionColor(context, palette, snapshot),
                         fontSize: QdType.small,
@@ -234,14 +263,14 @@ class _AttentionStrip extends StatelessWidget {
     if (_needsAuth(snapshot) || snapshot.stale) return palette.yellow;
     return QuotaBar.colorFor(
       context,
-      snapshot.worstWindow?.status ?? QuotaStatus.unknown,
+      state.worstRiskWindow(snapshot)?.status ?? QuotaStatus.unknown,
     );
   }
 
   String _attentionLabel(ProviderSnapshot snapshot) {
     if (_needsAuth(snapshot)) return 'login necessário';
     if (snapshot.stale) return 'atualizado ${relativeTime(snapshot.fetchedAt)}';
-    final window = snapshot.worstWindow;
+    final window = state.worstRiskWindow(snapshot);
     if (window == null) return 'sem janelas';
     return '${window.label} · ${_statusText(window.status)}';
   }
@@ -291,15 +320,18 @@ class _SummaryKpi extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: palette.muted,
-            fontSize: QdType.micro,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.5,
+        Semantics(
+          header: true,
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: palette.muted,
+              fontSize: QdType.micro,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.5,
+            ),
           ),
         ),
         const SizedBox(height: 3),
@@ -317,7 +349,9 @@ class _SummaryKpi extends StatelessWidget {
         ),
         Text(
           subtitle,
-          maxLines: 1,
+          // 2 linhas: o subtítulo carrega provider · janela · % usado e
+          // não pode truncar justamente a ponte com o card no compacto.
+          maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(color: palette.dim, fontSize: QdType.micro),
         ),
@@ -355,15 +389,18 @@ class _StatCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            label.toUpperCase(),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: palette.muted,
-              fontSize: QdType.micro,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.5,
+          Semantics(
+            header: true,
+            child: Text(
+              label.toUpperCase(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: palette.muted,
+                fontSize: QdType.micro,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.5,
+              ),
             ),
           ),
           const SizedBox(height: 5),
@@ -383,7 +420,7 @@ class _StatCard extends StatelessWidget {
           const SizedBox(height: 3),
           Text(
             subtitle,
-            maxLines: 1,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(color: palette.dim, fontSize: QdType.meta),
           ),

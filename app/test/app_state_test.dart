@@ -13,6 +13,49 @@ import 'package:quota_deck/src/state/app_state.dart';
 import 'package:quota_deck/src/state/envelope_merge.dart';
 import 'package:quota_deck_models/quota_deck_models.dart';
 
+/// Fake com falhas alternáveis (refresh/detecção/histórico), para os
+/// estados de erro por provedor e por subsistema (Pontos 3 e 8).
+class _ToggleFailApi extends ScriptedApi {
+  bool shouldFailRefresh = false;
+  bool shouldFailDetect = false;
+  bool shouldFailHistory = false;
+
+  @override
+  Future<SnapshotEnvelope> refresh({
+    ProviderId? provider,
+    bool forceDetect = false,
+  }) async {
+    if (shouldFailRefresh) {
+      throw const ApiException('Falha simulada no refresh.');
+    }
+    return super.refresh(provider: provider, forceDetect: forceDetect);
+  }
+
+  @override
+  Future<List<DetectionResult>> detect() async {
+    if (shouldFailDetect) {
+      throw const ApiException('Falha simulada na detecção.');
+    }
+    return super.detect();
+  }
+
+  @override
+  Future<HistorySummary> fetchHistory({
+    required ProviderId provider,
+    required String windowId,
+    int hours = 24,
+  }) async {
+    if (shouldFailHistory) {
+      throw const ApiException('Falha simulada no histórico.');
+    }
+    return super.fetchHistory(
+      provider: provider,
+      windowId: windowId,
+      hours: hours,
+    );
+  }
+}
+
 /// API controlada para provar que refreshes concorrentes não são descartados.
 class _GatedApi implements QuotaApi {
   int refreshCalls = 0;
@@ -202,10 +245,18 @@ void main() {
     expect(state.config.theme, 'dark');
     expect(state.tightest?.snapshot.provider, ProviderId.opencode);
     expect(state.tightest?.window.id, 'weekly');
+    // KPI "Maior folga" (Ponto 15): janela menos usada do conjunto.
+    expect(state.loosest, isNotNull);
+    expect(
+      state.loosest!.window.usedPercent,
+      lessThanOrEqualTo(state.tightest!.window.usedPercent),
+    );
+    expect(
+      state.estimatedAvailablePercent,
+      closeTo(100 - state.loosest!.window.usedPercent, 0.001),
+    );
     expect(state.nextReset, isNotNull);
     expect(state.nextReset!.snapshot.provider, isNot(ProviderId.codex));
-    expect(state.featuredHistory, isNotNull);
-    expect(state.featuredHistory!.samples, isNotEmpty);
     expect(state.upcomingResets(), isNotEmpty);
     expect(state.estimatedAvailablePercent, isNotNull);
     expect(state.enabledProviderCount, 4);
@@ -351,6 +402,24 @@ void main() {
     expect(state.error, isNull);
   });
 
+  test(
+    'autostart recusado pelo SO reverte o launchAtLogin (Ponto 17)',
+    () async {
+      final state = AppState(
+        FakeQuotaApi(),
+        onLaunchAtLoginChanged: (_) async => false,
+      );
+      addTearDown(state.dispose);
+      await state.initialize();
+      expect(state.config.launchAtLogin, isFalse);
+
+      await state.saveSettings(state.config.copyWith(launchAtLogin: true));
+
+      expect(state.config.launchAtLogin, isFalse);
+      expect(state.error, contains('inicialização automática'));
+    },
+  );
+
   test('detecção explícita liga o detectado sem desligar os demais', () async {
     final state = AppState(
       FakeQuotaApi(
@@ -404,6 +473,151 @@ void main() {
       isFalse,
     );
   });
+
+  test('ponto 2: oculta fora do risco; sob demanda conta na folga', () async {
+    final state = AppState(FakeQuotaApi());
+    addTearDown(state.dispose);
+    await state.initialize();
+
+    final opencode = state.visibleSnapshots.firstWhere(
+      (s) => s.provider == ProviderId.opencode,
+    );
+    // Sem filtro, a semanal (21%) é a mais apertada do conjunto.
+    expect(state.tightest?.window.id, 'weekly');
+    expect(state.worstRiskWindow(opencode)?.id, 'weekly');
+
+    // Oculta: sai da folga, do ranking de risco e dos próximos resets.
+    await state.saveSettings(
+      state.config.withWindowVisibility(
+        ProviderId.opencode,
+        'weekly',
+        WindowVisibility.hidden,
+      ),
+    );
+    expect(state.tightest?.window.id, isNot('weekly'));
+    expect(state.worstRiskWindow(opencode)?.id, isNot('weekly'));
+    expect(
+      state.riskWindowsFor(opencode).any((w) => w.id == 'weekly'),
+      isFalse,
+    );
+
+    await state.saveSettings(
+      state.config.withWindowVisibility(
+        ProviderId.opencode,
+        'rolling-5h',
+        WindowVisibility.hidden,
+      ),
+    );
+    expect(
+      state
+          .upcomingResets(limit: 20)
+          .any(
+            (r) =>
+                r.snapshot.provider == ProviderId.opencode &&
+                r.window.id == 'rolling-5h',
+          ),
+      isFalse,
+    );
+
+    // Sob demanda: recolhida na tela, mas continua contando.
+    await state.saveSettings(
+      state.config.withWindowVisibility(
+        ProviderId.opencode,
+        'weekly',
+        WindowVisibility.onDemand,
+      ),
+    );
+    expect(state.tightest?.window.id, 'weekly');
+    expect(state.worstRiskWindow(opencode)?.id, 'weekly');
+  });
+
+  test(
+    'ponto 4: resets simultâneos de grupos distintos não deduplicam',
+    () async {
+      final state = AppState(FakeQuotaApi());
+      addTearDown(state.dispose);
+      await state.initialize();
+
+      // Fixture: Gemini e Claude/GPT (Antigravity) resetam "5 horas" no mesmo
+      // instante — com o grupo na chave de dedup, os dois aparecem.
+      final ids = state
+          .upcomingResets(limit: 20)
+          .where((r) => r.snapshot.provider == ProviderId.antigravity)
+          .map((r) => r.window.id)
+          .toSet();
+      expect(ids, containsAll(<String>['gemini-5h', '3p-5h']));
+    },
+  );
+
+  test('ponto 3: falha de refresh marca só o provedor tentado', () async {
+    final api = _ToggleFailApi();
+    final state = AppState(api);
+    addTearDown(state.dispose);
+    await state.initialize();
+    expect(state.anyRefreshFailed, isFalse);
+
+    api.shouldFailRefresh = true;
+    await state.refresh(provider: ProviderId.opencode);
+    expect(state.refreshFailedFor(ProviderId.opencode), isTrue);
+    expect(state.refreshFailedFor(ProviderId.codex), isFalse);
+    expect(state.anyRefreshFailed, isTrue);
+
+    // Sucesso do mesmo provedor limpa só ele.
+    api.shouldFailRefresh = false;
+    await state.refresh(provider: ProviderId.opencode);
+    expect(state.refreshFailedFor(ProviderId.opencode), isFalse);
+    expect(state.anyRefreshFailed, isFalse);
+
+    // Refresh completo falho marca todos.
+    api.shouldFailRefresh = true;
+    await state.refresh();
+    expect(state.refreshFailedFor(ProviderId.opencode), isTrue);
+    expect(state.refreshFailedFor(ProviderId.claude), isTrue);
+  });
+
+  test('ponto 8: falha de detecção e de histórico ficam visíveis', () async {
+    final api = _ToggleFailApi()..shouldFailDetect = true;
+    final state = AppState(api);
+    addTearDown(state.dispose);
+    await state.initialize();
+
+    // initialize roda a detecção na 1ª execução: a falha não é engolida.
+    expect(state.detectionError, contains('detectar'));
+
+    api.shouldFailDetect = false;
+    await state.redetect();
+    expect(state.detectionError, isNull);
+
+    api.shouldFailHistory = true;
+    final failed = await state.loadHistory(ProviderId.opencode, 'weekly');
+    expect(failed, isNull);
+    expect(state.historyFailed, isTrue);
+
+    api.shouldFailHistory = false;
+    final ok = await state.loadHistory(ProviderId.opencode, 'weekly');
+    expect(ok, isNotNull);
+    expect(state.historyFailed, isFalse);
+  });
+
+  test(
+    'ponto 10: isRefreshingProvider reflete o refresh em andamento',
+    () async {
+      final api = _GatedApi();
+      final state = AppState(api);
+      addTearDown(state.dispose);
+      await state.initialize();
+      expect(state.isRefreshingProvider(ProviderId.opencode), isFalse);
+
+      final pending = state.refresh(provider: ProviderId.opencode);
+      await Future<void>.delayed(Duration.zero);
+      expect(state.isRefreshingProvider(ProviderId.opencode), isTrue);
+      expect(state.isRefreshingProvider(ProviderId.codex), isFalse);
+
+      api.gates.first.complete();
+      await pending;
+      expect(state.isRefreshingProvider(ProviderId.opencode), isFalse);
+    },
+  );
 
   test('refresh concorrente espera e dispara uma segunda rodada', () async {
     final api = _GatedApi();
@@ -830,4 +1044,25 @@ void main() {
     expect(notifier.shown, hasLength(1));
     expect(notifier.shown.single.title, contains('limite'));
   });
+
+  test(
+    'atenção ordena por severidade, não pela ordem dos cards (Ponto 12)',
+    () async {
+      final state = AppState(FakeQuotaApi(scenario: FakeScenario.statuses));
+      addTearDown(state.dispose);
+      await state.initialize();
+
+      final providers = [for (final s in state.attentionProviders) s.provider];
+      // statuses: opencode/antigravity/claude têm janela limited (rank 4);
+      // codex só warning (rank 2) — por último, mesmo vindo antes de um
+      // limited na ordem dos cards.
+      expect(providers, hasLength(4));
+      expect(providers.last, ProviderId.codex);
+      expect(providers.take(3).toSet(), {
+        ProviderId.opencode,
+        ProviderId.antigravity,
+        ProviderId.claude,
+      });
+    },
+  );
 }

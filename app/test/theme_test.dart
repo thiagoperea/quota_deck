@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -33,6 +34,34 @@ void main() {
         reason: 'ação do snackbar ilegível (AA)',
       );
     }
+  });
+
+  test('dark: dim é o mais fraco e ambos passam AA (Ponto 15)', () {
+    expect(
+      _luminance(QdPalette.dark.dim),
+      lessThan(_luminance(QdPalette.dark.muted)),
+    );
+    expect(
+      _contrast(QdPalette.dark.dim, QdPalette.dark.panel),
+      greaterThanOrEqualTo(4.5),
+    );
+    expect(
+      _contrast(QdPalette.dark.muted, QdPalette.dark.panel),
+      greaterThanOrEqualTo(4.5),
+    );
+  });
+
+  test('sem fonte literal abaixo do piso 10,5 no lib (Ponto 15)', () {
+    final pattern = RegExp(r'fontSize:\s*(9|10)(?=[,)])');
+    final offenders = <String>[];
+    for (final entity in Directory('lib/src').listSync(recursive: true)) {
+      if (entity is File &&
+          entity.path.endsWith('.dart') &&
+          pattern.hasMatch(entity.readAsStringSync())) {
+        offenders.add(entity.path);
+      }
+    }
+    expect(offenders, isEmpty, reason: offenders.join(', '));
   });
 
   test('painéis do tema claro são opacos', () {

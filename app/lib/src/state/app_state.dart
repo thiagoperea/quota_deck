@@ -7,6 +7,7 @@ import 'package:quota_deck_models/quota_deck_models.dart';
 import '../api/quota_api.dart';
 import '../desktop/notification_service.dart';
 import '../desktop/update_service.dart';
+import '../desktop/window_bounds.dart';
 import '../version.dart';
 import 'envelope_merge.dart';
 import 'error_codes.dart';
@@ -38,6 +39,7 @@ class AppState extends ChangeNotifier {
     UpdateDismissalStore updateDismissalStore = const UpdateDismissalStore(
       null,
     ),
+    this.windowBoundsStore,
     this.onRequestNotificationPermission,
     DateTime Function()? clock,
     this.initRetryBaseDelay = const Duration(seconds: 5),
@@ -84,6 +86,21 @@ class AppState extends ChangeNotifier {
   final Notifier? _notifier;
   final NotificationStateStore _notificationStore;
   final UpdateService? _updateService;
+
+  /// Geometria persistida da janela por modo (Ponto 20); null em testes.
+  final WindowBoundsStore? windowBoundsStore;
+
+  /// Modo de layout corrente (dashboard/compacto) — chave do save de
+  /// geometria. Começa em compacto (tamanho inicial do main).
+  WindowLayoutMode windowLayoutMode = WindowLayoutMode.compact;
+
+  WindowBounds? savedWindowBounds(WindowLayoutMode mode) =>
+      windowBoundsStore?.boundsFor(mode);
+
+  Future<void> persistWindowBounds(WindowLayoutMode mode, Rect bounds) async {
+    await windowBoundsStore?.save(mode, WindowBounds.fromRect(bounds));
+  }
+
   NotificationPolicy _notificationPolicy = NotificationPolicy();
   UpdateInfo? _update;
   DateTime? _lastUpdateCheck;
@@ -114,6 +131,13 @@ class AppState extends ChangeNotifier {
   ApiMeta? _meta;
   bool _loading = true;
   bool _refreshing = false;
+
+  /// Provedores cujo último refresh falhou. Fonte única do "desatualizado"
+  /// por provedor (card, mini, bandeja): limpa no próximo sucesso dele.
+  final Set<ProviderId> _refreshFailedProviders = {};
+
+  /// Provedores com refresh em andamento (spinner por card, Ponto 10).
+  final Set<ProviderId> _refreshingProviders = {};
   bool _saving = false;
   bool _initializing = false;
   bool _initialized = false;
@@ -121,23 +145,40 @@ class AppState extends ChangeNotifier {
   String? _error;
   Timer? _timer;
   final Map<String, HistorySummary> _history = {};
-  bool _loadingHistory = false;
   bool _wizardVisible = false;
   bool _detecting = false;
   bool _windowActive = true;
   bool _miniMode = false;
   Future<void>? _detectionFuture;
   List<DetectionResult> _detections = const [];
+  String? _detectionError;
+  bool _historyFailed = false;
 
   SnapshotEnvelope? get envelope => _envelope;
   AppConfig get config => _config;
   ApiMeta? get meta => _meta;
   bool get loading => _loading;
   bool get refreshing => _refreshing;
+
+  /// O último refresh deste provedor falhou (dado na tela é cache dele).
+  bool refreshFailedFor(ProviderId provider) =>
+      _refreshFailedProviders.contains(provider);
+
+  bool get anyRefreshFailed => _refreshFailedProviders.isNotEmpty;
+
+  /// Refresh deste provedor em andamento (botão do card mostra spinner).
+  bool isRefreshingProvider(ProviderId provider) =>
+      _refreshingProviders.contains(provider);
   bool get saving => _saving;
   bool get hasData => _envelope != null;
   String? get error => _error;
   List<DetectionResult> get detections => _detections;
+
+  /// A última detecção falhou (distinto de "nada instalado").
+  String? get detectionError => _detectionError;
+
+  /// A última leitura de histórico falhou (distinto de "sem amostras").
+  bool get historyFailed => _historyFailed;
   bool get detecting => _detecting;
 
   /// Release mais nova encontrada, se houver.
@@ -192,9 +233,10 @@ class AppState extends ChangeNotifier {
     _wizardVisible = false;
   }
 
-  /// Estimativa conservadora: 100% menos a janela mais consumida.
+  /// Maior folga: 100% menos a janela MENOS consumida (decisão do usuário
+  /// no teste do Ponto 15 — substitui a menor folga, que lia invertida).
   double? get estimatedAvailablePercent {
-    final quota = tightest;
+    final quota = loosest;
     if (quota == null) return null;
     final value = 100 - quota.window.usedPercent;
     return value < 0 ? 0 : value;
@@ -225,6 +267,10 @@ class AppState extends ChangeNotifier {
     return enabled;
   }
 
+  /// Há snapshot detectado, mesmo invisível (desativado/oculto): distingue
+  /// "nada detectado" de "tudo desativado" no mini vazio (Ponto 11).
+  bool get hasAnySnapshot => _envelope?.results.isNotEmpty ?? false;
+
   /// Janelas que devem aparecer, respeitando a visibilidade configurada.
   List<QuotaWindow> windowsFor(
     ProviderSnapshot snapshot, {
@@ -241,6 +287,17 @@ class AppState extends ChangeNotifier {
           window,
     ];
   }
+
+  /// Conjunto único de risco (regra do Ponto 2): janelas sempre visíveis
+  /// + sob demanda. Ocultas ficam fora de badge, folga, atenção, bandeja,
+  /// resets e notificações — continuam sendo consultadas, só não contam.
+  List<QuotaWindow> riskWindowsFor(ProviderSnapshot snapshot) =>
+      windowsFor(snapshot, includeOnDemand: true);
+
+  /// Pior janela do conjunto de risco, por severidade (ver
+  /// `worstWindowAmong` no models).
+  QuotaWindow? worstRiskWindow(ProviderSnapshot snapshot) =>
+      worstWindowAmong(riskWindowsFor(snapshot));
 
   List<QuotaWindow> onDemandWindowsFor(ProviderSnapshot snapshot) => [
     for (final window in snapshot.windows)
@@ -272,12 +329,30 @@ class AppState extends ChangeNotifier {
         .toList(growable: false);
   }
 
+  /// Janela de maior uso dentro do conjunto de risco: a folga é
+  /// `100 − uso` dela (menor restante), mesmo conjunto do badge.
   TightestQuota? get tightest {
     TightestQuota? result;
     for (final snapshot in visibleSnapshots) {
       if (hasAuthError(snapshot)) continue;
-      for (final window in windowsFor(snapshot, includeOnDemand: false)) {
+      for (final window in riskWindowsFor(snapshot)) {
         if (result == null || window.usedPercent > result.window.usedPercent) {
+          result = TightestQuota(snapshot: snapshot, window: window);
+        }
+      }
+    }
+    return result;
+  }
+
+  /// Janela de MENOR uso dentro do conjunto de risco (mesma exclusão de
+  /// auth do [tightest]): a maior folga é `100 − uso` dela. Alimenta o KPI
+  /// "Maior folga" do header (decisão do usuário no Ponto 15).
+  TightestQuota? get loosest {
+    TightestQuota? result;
+    for (final snapshot in visibleSnapshots) {
+      if (hasAuthError(snapshot)) continue;
+      for (final window in riskWindowsFor(snapshot)) {
+        if (result == null || window.usedPercent < result.window.usedPercent) {
           result = TightestQuota(snapshot: snapshot, window: window);
         }
       }
@@ -287,18 +362,49 @@ class AppState extends ChangeNotifier {
 
   /// Provedores que pedem ação: erro de autenticação, dado velho ou janela
   /// em aviso/crítico. Usado pela faixa "Precisa de atenção".
-  List<ProviderSnapshot> get attentionProviders => [
-    for (final snapshot in visibleSnapshots)
+  ///
+  /// Ordenado por severidade (Ponto 12) — auth > limited > critical >
+  /// warning > stale — para o corte nos 3 primeiros da faixa mostrar os
+  /// piores, não os primeiros da ordem dos cards. Desempate: maior % usado
+  /// da pior janela, depois a ordem dos cards.
+  List<ProviderSnapshot> get attentionProviders {
+    final flagged = <({ProviderSnapshot snapshot, int index})>[];
+    final visible = visibleSnapshots;
+    for (var i = 0; i < visible.length; i++) {
+      final snapshot = visible[i];
       if (hasAuthError(snapshot) ||
           snapshot.stale ||
-          switch (snapshot.worstWindow?.status) {
+          switch (worstRiskWindow(snapshot)?.status) {
             QuotaStatus.warning ||
             QuotaStatus.critical ||
             QuotaStatus.limited => true,
             _ => false,
-          })
-        snapshot,
-  ];
+          }) {
+        flagged.add((snapshot: snapshot, index: i));
+      }
+    }
+    flagged.sort((a, b) {
+      final byRank = _attentionRank(b.snapshot)
+          .compareTo(_attentionRank(a.snapshot));
+      if (byRank != 0) return byRank;
+      final byUsed = (worstRiskWindow(b.snapshot)?.usedPercent ?? 0).compareTo(
+        worstRiskWindow(a.snapshot)?.usedPercent ?? 0,
+      );
+      if (byUsed != 0) return byUsed;
+      return a.index.compareTo(b.index);
+    });
+    return [for (final entry in flagged) entry.snapshot];
+  }
+
+  /// auth (5) acima da severidade de status (limited 4 … ok 0); stale sozinho
+  /// vale 1 — acima de ok, abaixo de qualquer aviso de uso.
+  int _attentionRank(ProviderSnapshot snapshot) {
+    if (hasAuthError(snapshot)) return 5;
+    final severity = quotaStatusSeverity(
+      worstRiskWindow(snapshot)?.status ?? QuotaStatus.ok,
+    );
+    return snapshot.stale && severity < 1 ? 1 : severity;
+  }
 
   /// Momento da última coleta (envelope). É o que o header mostra: o dado mais
   /// antigo pode ser um histórico de 40 dias de um provider, o que não significa
@@ -328,7 +434,7 @@ class AppState extends ChangeNotifier {
     final resets = <UpcomingReset>[];
     for (final snapshot in visibleSnapshots) {
       if (hasAuthError(snapshot)) continue;
-      for (final window in snapshot.windows) {
+      for (final window in riskWindowsFor(snapshot)) {
         final reset = window.resetsAt;
         if (reset == null || !reset.isAfter(now) || reset.isAfter(cutoff)) {
           continue;
@@ -337,13 +443,15 @@ class AppState extends ChangeNotifier {
       }
     }
     resets.sort((a, b) => a.window.resetsAt!.compareTo(b.window.resetsAt!));
-    // O mesmo reset aparece em grupos diferentes do Antigravity com o mesmo
-    // rótulo ("5 horas"): mostra uma vez só.
+    // O mesmo reset pode aparecer em grupos diferentes do Antigravity com
+    // o mesmo rótulo ("5 horas") no mesmo instante: são grupos distintos,
+    // então o grupo entra na chave (Ponto 4).
     final seen = <String>{};
     final unique = <UpcomingReset>[];
     for (final reset in resets) {
       final key =
-          '${reset.snapshot.provider.wireName}:${reset.window.label}:'
+          '${reset.snapshot.provider.wireName}:${reset.window.group ?? ''}:'
+          '${reset.window.label}:'
           '${reset.window.resetsAt!.toIso8601String()}';
       if (!seen.add(key)) continue;
       unique.add(reset);
@@ -359,12 +467,6 @@ class AppState extends ChangeNotifier {
 
   HistorySummary? historyFor(ProviderId provider, String windowId) =>
       _history['${provider.wireName}:$windowId'];
-
-  HistorySummary? get featuredHistory {
-    final quota = tightest;
-    if (quota == null) return null;
-    return historyFor(quota.snapshot.provider, quota.window.id);
-  }
 
   ThemeMode get themeMode =>
       switch ((_themePreview ?? _config.theme).trim().toLowerCase()) {
@@ -396,6 +498,7 @@ class AppState extends ChangeNotifier {
       _reconcileSurfacesWithRead();
       _config = summary.config;
       _meta = summary.meta;
+      _refreshFailedProviders.clear();
       _error = null;
       _summaryLoaded = true;
       _initFailures = 0;
@@ -414,7 +517,6 @@ class AppState extends ChangeNotifier {
       _loading = false;
       _initialized = true;
       _safeNotify();
-      await _loadFeaturedHistory();
       if (_config.notificationsEnabled) {
         unawaited(requestNotificationPermission());
       }
@@ -584,12 +686,14 @@ class AppState extends ChangeNotifier {
     var nextSilent = silent;
     var nextForceDetect = forceDetect;
     _refreshing = true;
+    _setRefreshingProviders(targets);
     _nextSilent = true;
     _nextForceDetect = false;
     if (!nextSilent) _safeNotify();
     try {
       while (true) {
         _refreshDirty = false;
+        _setRefreshingProviders(targets);
         for (final target in targets) {
           await _refreshOnce(provider: target, forceDetect: nextForceDetect);
           if (_disposed) return;
@@ -608,6 +712,7 @@ class AppState extends ChangeNotifier {
       }
     } finally {
       _refreshing = false;
+      _refreshingProviders.clear();
       _refreshFuture = null;
       _queuedFull = false;
       _queuedProviders.clear();
@@ -634,15 +739,42 @@ class AppState extends ChangeNotifier {
       );
       _envelope = envelope;
       _reconcileSurfacesWithRead();
+      _clearRefreshFailed(provider);
       _error = null;
       _lastRefreshCompletedAt = _now();
       _safeNotify();
-      await _loadFeaturedHistory(force: true);
       unawaited(_evaluateNotifications(envelope));
     } on ApiException catch (error) {
+      _markRefreshFailed(provider);
       _error = error.message;
     } catch (_) {
+      _markRefreshFailed(provider);
       _error = 'Não foi possível atualizar as quotas. Os dados anteriores continuam na tela.';
+    }
+  }
+
+  void _setRefreshingProviders(List<ProviderId?> targets) {
+    _refreshingProviders.clear();
+    if (targets.contains(null)) {
+      _refreshingProviders.addAll(ProviderId.values);
+    } else {
+      _refreshingProviders.addAll(targets.whereType<ProviderId>());
+    }
+  }
+
+  void _markRefreshFailed(ProviderId? provider) {
+    if (provider == null) {
+      _refreshFailedProviders.addAll(ProviderId.values);
+    } else {
+      _refreshFailedProviders.add(provider);
+    }
+  }
+
+  void _clearRefreshFailed(ProviderId? provider) {
+    if (provider == null) {
+      _refreshFailedProviders.clear();
+    } else {
+      _refreshFailedProviders.remove(provider);
     }
   }
 
@@ -738,6 +870,10 @@ class AppState extends ChangeNotifier {
           _error =
               'Configurações salvas, mas não foi possível alterar a '
               'inicialização automática do sistema.';
+          // Não salvar sucesso que o SO recusou (Ponto 17): o toggle volta
+          // ao estado real em memória (reconciliação no próximo launch já
+          // existia, mas só em memória e sem persistir a correção).
+          _config = _config.copyWith(launchAtLogin: previous.launchAtLogin);
         }
       }
       _scheduleTimer();
@@ -791,10 +927,14 @@ class AppState extends ChangeNotifier {
         hours: hours,
       );
       _history['${provider.wireName}:$windowId'] = history;
+      _historyFailed = false;
       _safeNotify();
       return history;
     } catch (_) {
-      // Histórico é complementar: não derruba o painel.
+      // Histórico é complementar: não derruba o painel, mas a falha
+      // fica visível na Tendência em vez de virar "sem amostras".
+      _historyFailed = true;
+      _safeNotify();
       return null;
     }
   }
@@ -820,6 +960,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _runDetection({bool explicit = false}) async {
     _detecting = true;
+    _detectionError = null;
     _safeNotify();
     try {
       _detections = await _api.detect();
@@ -861,24 +1002,15 @@ class AppState extends ChangeNotifier {
         }
       }
     } catch (_) {
-      // Detecção é complementar: mantém o que já havia.
+      // Detecção é complementar: mantém o que já havia, mas a falha
+      // fica visível (senão o painel finge estar "Detectando…" sempre).
+      _detectionError =
+          'Não foi possível detectar os provedores. '
+          'Tente verificar de novo.';
     } finally {
       _detecting = false;
       _detectionFuture = null;
       _safeNotify();
-    }
-  }
-
-  Future<void> _loadFeaturedHistory({bool force = false}) async {
-    final quota = tightest;
-    if (quota == null || _loadingHistory) return;
-    final key = '${quota.snapshot.provider.wireName}:${quota.window.id}';
-    if (!force && _history.containsKey(key)) return;
-    _loadingHistory = true;
-    try {
-      await loadHistory(quota.snapshot.provider, quota.window.id);
-    } finally {
-      _loadingHistory = false;
     }
   }
 

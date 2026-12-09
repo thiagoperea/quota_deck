@@ -8,6 +8,7 @@ import 'support/fake_api.dart';
 
 import 'package:quota_deck/src/app.dart';
 import 'package:quota_deck/src/state/app_state.dart';
+import 'package:quota_deck/src/widgets/provider_card.dart';
 import 'package:quota_deck_models/quota_deck_models.dart';
 
 Future<AppState> _pumpApp(
@@ -19,6 +20,8 @@ Future<AppState> _pumpApp(
   bool failRefresh = false,
   Set<ProviderId>? installed,
   FakeScenario? scenario,
+  bool disableAllProviders = false,
+  int? warningThreshold,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -35,6 +38,10 @@ Future<AppState> _pumpApp(
         theme: 'dark',
         refreshSeconds: 0,
         onboardingCompleted: onboarded,
+        providers: disableAllProviders
+            ? {for (final p in ProviderId.values) p.wireName: false}
+            : null,
+        warningThreshold: warningThreshold,
       ),
     ),
   );
@@ -73,7 +80,7 @@ void main() {
     expect(find.byKey(const Key('header-customize')), findsOneWidget);
     expect(find.byKey(const Key('provider-card-opencode')), findsOneWidget);
     expect(find.byKey(const Key('provider-card-claude')), findsOneWidget);
-    expect(find.text('FOLGA'), findsOneWidget);
+    expect(find.text('MAIOR FOLGA'), findsOneWidget);
     expect(find.text('PRÓXIMO RESET'), findsOneWidget);
 
     final claudeBottom = tester
@@ -97,8 +104,9 @@ void main() {
       findsNothing,
     );
     expect(find.text('Próximos resets'), findsOneWidget);
-    expect(find.text('Tendência'), findsOneWidget);
-    expect(find.text('FOLGA DA JANELA MAIS APERTADA'), findsOneWidget);
+    // Painel de Tendência removido a pedido do usuário (pós-P22).
+    expect(find.text('Tendência'), findsNothing);
+    expect(find.text('FOLGA DA JANELA MENOS USADA'), findsOneWidget);
     expect(find.text('PRÓXIMO RESET'), findsOneWidget);
     expect(find.text('Melhor agora'), findsNothing);
     expect(find.text('100% local · sem telemetria'), findsNothing);
@@ -141,7 +149,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('mini-stale-strip')), findsOneWidget);
-    expect(find.text('Tentar'), findsOneWidget);
+    expect(find.text('Tentar de novo'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -149,6 +157,9 @@ void main() {
     await _pumpApp(tester, compact: true, size: const Size(420, 900));
 
     expect(find.byKey(const Key('header-age')), findsOneWidget);
+    // Ponto 3: texto completo ("atualizado …"), não relativo solto.
+    final headerAge = tester.widget<Text>(find.byKey(const Key('header-age')));
+    expect(headerAge.data, contains('atualizado'));
     expect(tester.takeException(), isNull);
   });
 
@@ -157,7 +168,7 @@ void main() {
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await _pumpApp(tester, compact: true, size: const Size(320, 520));
 
-    final folgaBottom = tester.getBottomLeft(find.text('FOLGA')).dy;
+    final folgaBottom = tester.getBottomLeft(find.text('MAIOR FOLGA')).dy;
     final resetTop = tester.getTopLeft(find.text('PRÓXIMO RESET')).dy;
     expect(
       resetTop,
@@ -182,6 +193,41 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('header fica fixo ao rolar o conteúdo (Ponto 9)', (tester) async {
+    await _pumpApp(tester, compact: false, size: const Size(1200, 900));
+
+    final before = tester.getTopLeft(find.byKey(const Key('header-refresh')));
+    await tester.drag(
+      find.byType(SingleChildScrollView).first,
+      const Offset(0, -500),
+    );
+    await tester.pumpAndSettle();
+    final after = tester.getTopLeft(find.byKey(const Key('header-refresh')));
+
+    expect(after.dy, lessThan(120), reason: 'refresh continua visível no topo');
+    expect(after.dy, closeTo(before.dy, 1));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ações do header por largura: rótulos em 1400, ícones em 1200', (
+    tester,
+  ) async {
+    await _pumpApp(tester, compact: false, size: const Size(1400, 900));
+    expect(find.text('Atualizar'), findsOneWidget);
+    expect(find.text('Personalizar'), findsOneWidget);
+    expect(find.text('Provedores'), findsOneWidget);
+    expect(find.text('Configurações'), findsOneWidget);
+    expect(find.byKey(const Key('header-menu')), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    await _pumpApp(tester, compact: false, size: const Size(1200, 900));
+    expect(find.byKey(const Key('header-wizard')), findsOneWidget);
+    expect(find.byKey(const Key('header-settings')), findsOneWidget);
+    expect(find.text('Provedores'), findsNothing);
+    expect(find.byKey(const Key('header-menu')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('modo mini lista as janelas e abre o dashboard', (tester) async {
     final state = await _pumpApp(
       tester,
@@ -196,9 +242,157 @@ void main() {
     expect(find.byKey(const Key('mini-open-dashboard')), findsOneWidget);
     expect(find.text('5 horas'), findsWidgets);
     expect(find.text('Semanal (7d)'), findsWidgets);
+    // Ponto 1: mini também mostra restante (principal) + usado (secundário).
+    expect(find.textContaining('% restantes'), findsWidgets);
+    expect(find.textContaining('% usado'), findsWidgets);
+    // Ponto 4: mini mostra reset absoluto+relativo.
+    expect(find.textContaining('renova '), findsWidgets);
     expect(find.text('DISPONÍVEL'), findsNothing);
     expect(find.textContaining('v0.5'), findsNothing);
     expect(find.byKey(const Key('provider-card-opencode')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('mini anuncia cada janela inteira ao leitor de tela (Ponto 15)', (
+    tester,
+  ) async {
+    final state = await _pumpApp(
+      tester,
+      compact: true,
+      size: const Size(380, 500),
+    );
+    final handle = tester.ensureSemantics();
+    state.setMiniMode(true);
+    await tester.pumpAndSettle();
+
+    // Label único por janela ("<rótulo>: restam X%, Y% usado, …") em vez de
+    // fragmentos soltos (rótulo, número, barra, meta) — igual ao card.
+    expect(find.bySemanticsLabel(RegExp(r'restam [\d,]+%')), findsWidgets);
+    handle.dispose();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('mini com auth mostra botão de renovar (Ponto 11)', (
+    tester,
+  ) async {
+    final state = await _pumpApp(
+      tester,
+      compact: true,
+      size: const Size(380, 500),
+      scenario: FakeScenario.edgeCases,
+    );
+
+    state.setMiniMode(true);
+    await tester.pumpAndSettle();
+
+    // edgeCases traz Claude em 2 superfícies — botão em cada linha com auth.
+    expect(find.byKey(const Key('mini-auth-claude')), findsWidgets);
+    expect(find.textContaining('login necessário · renovar'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('mini vazio distingue erro, nada detectado e tudo desativado', (
+    tester,
+  ) async {
+    // Nada detectado: results vazio, sem erro.
+    var state = await _pumpApp(
+      tester,
+      compact: true,
+      size: const Size(380, 500),
+      empty: true,
+    );
+    state.setMiniMode(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Nenhum provedor detectado.'), findsOneWidget);
+    expect(find.byKey(const Key('mini-empty-wizard')), findsOneWidget);
+    expect(find.byKey(const Key('mini-empty-retry')), findsNothing);
+    expect(find.byKey(const Key('mini-empty-settings')), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // Tudo desativado: snapshots existem, nenhum visível.
+    state = await _pumpApp(
+      tester,
+      compact: true,
+      size: const Size(380, 500),
+      disableAllProviders: true,
+    );
+    state.setMiniMode(true);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Nenhum provedor visível'), findsOneWidget);
+    expect(find.byKey(const Key('mini-empty-settings')), findsOneWidget);
+    expect(find.byKey(const Key('mini-empty-wizard')), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // Erro de carga: mensagem do erro + Tentar de novo.
+    state = await _pumpApp(
+      tester,
+      compact: true,
+      size: const Size(380, 500),
+      scenario: FakeScenario.error,
+    );
+    state.setMiniMode(true);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mini-empty-retry')), findsOneWidget);
+    expect(find.byKey(const Key('mini-empty-wizard')), findsNothing);
+    expect(find.text('Nenhum provedor detectado.'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('faixa de atenção expande e destaca o card ao focar (Ponto 12)', (
+    tester,
+  ) async {
+    await _pumpApp(
+      tester,
+      compact: false,
+      size: const Size(1200, 1600),
+      scenario: FakeScenario.statuses,
+    );
+
+    final strip = find.byKey(const Key('attention-strip'));
+    expect(strip, findsOneWidget);
+    // Colapsada: 3 piores + toggle; Codex (warning, o menos grave) fica fora.
+    expect(find.byKey(const Key('attention-toggle')), findsOneWidget);
+    expect(find.text('+1 mais'), findsOneWidget);
+    expect(
+      find.descendant(of: strip, matching: find.textContaining('Codex')),
+      findsNothing,
+    );
+
+    await tester.tap(find.byKey(const Key('attention-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.text('mostrar menos'), findsOneWidget);
+    expect(
+      find.descendant(of: strip, matching: find.textContaining('Codex')),
+      findsOneWidget,
+    );
+
+    // Tocar numa linha foca o card com highlight temporário.
+    await tester.tap(
+      find.descendant(of: strip, matching: find.textContaining('Antigravity')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is ProviderCard &&
+            w.snapshot.provider == ProviderId.antigravity &&
+            w.highlighted,
+      ),
+      findsOneWidget,
+    );
+
+    // O highlight expira sozinho (~1,4s).
+    await tester.pump(const Duration(milliseconds: 1500));
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is ProviderCard &&
+            w.snapshot.provider == ProviderId.antigravity &&
+            w.highlighted,
+      ),
+      findsNothing,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -229,11 +423,25 @@ void main() {
     );
 
     expect(find.byKey(const Key('onboarding-card')), findsOneWidget);
+    // Claim de privacidade preciso (Ponto 5): sem telemetria/servidor
+    // nosso, credencial só ao provedor, update-check desligável.
+    expect(
+      find.textContaining('Sem telemetria e sem servidor nosso'),
+      findsOneWidget,
+    );
     expect(find.text('Nenhum provedor detectado'), findsOneWidget);
     expect(find.text('opencode'), findsOneWidget);
     expect(find.text('codex'), findsOneWidget);
     expect(find.textContaining('sessão do app'), findsOneWidget);
-    expect(find.text('Verificar novamente'), findsOneWidget);
+    expect(find.text('Tentar de novo'), findsOneWidget);
+    // Ponto 16: um primário só no onboarding (o assistente guia).
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('onboarding-card')),
+        matching: find.byType(FilledButton),
+      ),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -306,6 +514,37 @@ void main() {
     expect(state.config.onboardingCompleted, isTrue);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'fechar o assistente sem nada ligado não conclui o onboarding (Ponto 16)',
+    (tester) async {
+      final state = await _pumpApp(
+        tester,
+        compact: false,
+        size: const Size(1200, 900),
+        onboarded: true,
+        installed: const {},
+      );
+      // Desliga tudo DEPOIS do pump e reabre o onboarding como pendente.
+      // installed:{} evita o auto-enable do detectProviders ao abrir.
+      await state.saveSettings(
+        state.config.copyWith(
+          onboardingCompleted: false,
+          providers: {for (final p in ProviderId.values) p.wireName: false},
+        ),
+      );
+      await tester.tap(find.byKey(const Key('header-wizard')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('provider-wizard')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('wizard-close')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('provider-wizard')), findsNothing);
+      expect(state.config.onboardingCompleted, isFalse);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('primeira execução sem nada instalado cai no resumo', (
     tester,
@@ -418,7 +657,8 @@ void main() {
   ) async {
     await _pumpApp(tester, compact: false, size: const Size(1200, 900));
 
-    await openHeaderMenu(tester);
+    // Ponto 9: a 1200px o Assistente é botão visível (tier de ícones),
+    // sem precisar abrir o menu "…".
     await tester.tap(find.byKey(const Key('header-wizard')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('provider-wizard')), findsOneWidget);
@@ -428,6 +668,8 @@ void main() {
     await tester.tap(find.byKey(const Key('wizard-next')));
     await tester.pumpAndSettle();
 
+    // Switch com rótulo visível "No painel" (Ponto 16).
+    expect(find.text('No painel'), findsWidgets);
     expect(find.byKey(const Key('wizard-toggle-codex')), findsOneWidget);
     await tester.tap(find.byKey(const Key('wizard-toggle-codex')));
     await tester.pumpAndSettle();

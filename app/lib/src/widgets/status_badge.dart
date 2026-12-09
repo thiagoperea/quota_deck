@@ -11,6 +11,7 @@ class StatusBadge extends StatelessWidget {
     this.confidence = Confidence.none,
     this.stale = false,
     this.auth = false,
+    this.error = false,
   });
 
   final QuotaStatus status;
@@ -18,11 +19,17 @@ class StatusBadge extends StatelessWidget {
   final bool stale;
   final bool auth;
 
+  /// Snapshot com erro de consulta: o badge é um "erro" único — nada de
+  /// "ok" verde (das janelas em cache) convivendo com painel vermelho.
+  final bool error;
+
   @override
   Widget build(BuildContext context) {
     final palette = QdPalette.of(context);
     final (label, color) = auth
         ? ('renovar login', palette.yellow)
+        : error
+        ? ('erro', palette.red)
         : switch (status) {
             QuotaStatus.ok => ('ok', palette.green),
             QuotaStatus.warning => ('atenção', palette.yellow),
@@ -39,9 +46,13 @@ class StatusBadge extends StatelessWidget {
     };
     final text = label;
     return Semantics(
+      // Stale entra no label SR em todos os ramos (Ponto 15): antes o
+      // pill "desatualizado" existia visualmente mas não era anunciado.
       label: auth
-          ? 'Autenticação necessária'
-          : 'Status $label, confiança $confidenceLabel',
+          ? 'Autenticação necessária${stale ? ', dado desatualizado' : ''}'
+          : error
+          ? 'Status erro${stale ? ', dado desatualizado' : ''}'
+          : 'Status $label, confiança $confidenceLabel${stale ? ', dado desatualizado' : ''}',
       excludeSemantics: true,
       child: Wrap(
         spacing: 6,
@@ -83,7 +94,7 @@ class StatusBadge extends StatelessWidget {
               ],
             ),
           ),
-          if (stale)
+          if (stale && !error)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
@@ -100,7 +111,7 @@ class StatusBadge extends StatelessWidget {
                 ),
               ),
             ),
-          if (!stale && !auth && confidence == Confidence.low)
+          if (!stale && !auth && !error && confidence == Confidence.low)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(

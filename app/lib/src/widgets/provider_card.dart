@@ -6,7 +6,6 @@ import 'package:quota_deck_models/quota_deck_models.dart';
 import '../theme.dart';
 import 'quota_bar.dart';
 import 'status_badge.dart';
-import 'surface_chip.dart';
 import '../state/error_codes.dart';
 
 class ProviderAvatar extends StatelessWidget {
@@ -65,6 +64,10 @@ class ProviderCard extends StatefulWidget {
     this.windows,
     this.onDemandWindows = const [],
     this.forceStale = false,
+    this.refreshing = false,
+    this.highlighted = false,
+    this.warningThreshold,
+    this.criticalThreshold,
   });
 
   final ProviderSnapshot snapshot;
@@ -85,6 +88,18 @@ class ProviderCard extends StatefulWidget {
   /// Marca os dados como antigos mesmo que o snapshot não diga isso (falha de
   /// atualização com dados antigos na tela).
   final bool forceStale;
+
+  /// Refresh deste provedor em andamento: botão do header vira spinner.
+  final bool refreshing;
+
+  /// Foco vindo da faixa de atenção (Ponto 12): borda amarela reforçada por
+  /// ~1,4s para o olho achar o card depois da rolagem.
+  final bool highlighted;
+
+  /// Limiares da configuração p/ os ticks da barra (Ponto 13). Nulos =
+  /// sem ticks (uso avulso/testes antigos).
+  final int? warningThreshold;
+  final int? criticalThreshold;
 
   @override
   State<ProviderCard> createState() => _ProviderCardState();
@@ -131,7 +146,9 @@ class _ProviderCardState extends State<ProviderCard> {
   @override
   Widget build(BuildContext context) {
     final palette = QdPalette.of(context);
-    final borderColor = _isAuthError
+    final borderColor = widget.highlighted
+        ? palette.yellow.withValues(alpha: 0.55)
+        : _isAuthError
         ? palette.yellow.withValues(alpha: 0.45)
         : _isNotInstalled
         ? palette.border
@@ -152,16 +169,34 @@ class _ProviderCardState extends State<ProviderCard> {
       label: 'Provedor ${snapshot.provider.displayName}',
       child: Container(
         key: Key('provider-card-${snapshot.provider.name}'),
-        padding: EdgeInsets.all(compact ? 11 : 12),
+        padding: EdgeInsets.all(compact ? 13 : 14),
         decoration: BoxDecoration(
           color: cardColor,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: borderColor),
+          border: Border.all(
+            color: borderColor,
+            width: widget.highlighted ? 1.5 : 1,
+          ),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _Header(snapshot: snapshot, compact: compact, stale: _stale),
+            _Header(
+              snapshot: snapshot,
+              compact: compact,
+              stale: _stale,
+              // Badge usa o conjunto de risco (sempre + sob demanda), não
+              // todas as janelas do snapshot: oculta não conta (Ponto 2).
+              worstStatus:
+                  worstWindowAmong([
+                    ..._alwaysWindows,
+                    ...widget.onDemandWindows,
+                  ])?.status ??
+                  QuotaStatus.unknown,
+              auth: hasAuthError(snapshot),
+              onRetry: onRetry,
+              refreshing: widget.refreshing,
+            ),
             if (_isNotInstalled) ...[
               const SizedBox(height: 9),
               _NotInstalledPanel(
@@ -216,7 +251,7 @@ class _ProviderCardState extends State<ProviderCard> {
                   key: Key('provider-customize-${snapshot.provider.name}'),
                   onPressed: widget.onOpenCustomize,
                   style: TextButton.styleFrom(
-                    minimumSize: const Size(0, 34),
+                    minimumSize: const Size(0, 40),
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     textStyle: const TextStyle(fontSize: QdType.small),
                   ),
@@ -244,11 +279,11 @@ class _ProviderCardState extends State<ProviderCard> {
                     TextButton(
                       onPressed: onRetry,
                       style: TextButton.styleFrom(
-                        minimumSize: const Size(0, 34),
+                        minimumSize: const Size(0, 40),
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                       ),
                       child: const Text(
-                        'Tentar',
+                        'Tentar de novo',
                         style: TextStyle(fontSize: QdType.meta),
                       ),
                     ),
@@ -282,13 +317,15 @@ class _ProviderCardState extends State<ProviderCard> {
                 ),
               ),
             ],
+            // Rodapé de frescor condicional (faxina pós-P3/P4): fresco e
+            // confiança alta é coberto pelo header global; stale/erro/
+            // confiança baixa mostram fonte + idade aqui.
             if (_stale ||
                 snapshot.hasError ||
                 snapshot.confidence != Confidence.high) ...[
               const SizedBox(height: 6),
               Text(
-                '${_friendlySource(snapshot)} · '
-                '${relativeTime(snapshot.fetchedAt)}',
+                _footerLabel,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(color: palette.dim, fontSize: QdType.micro),
@@ -317,7 +354,9 @@ class _ProviderCardState extends State<ProviderCard> {
       if (entry.key != null && entry.key!.trim().isNotEmpty) {
         widgets.add(
           Padding(
-            padding: EdgeInsets.only(top: firstGroup ? 0 : 10, bottom: 4),
+            // Respiro entre blocos (pedido do usuário pós-P22): grupo novo
+            // separado da janela anterior pelo dobro do respiro interno.
+            padding: EdgeInsets.only(top: firstGroup ? 0 : 16, bottom: 6),
             child: Text(
               entry.key!.toUpperCase(),
               style: TextStyle(
@@ -332,8 +371,16 @@ class _ProviderCardState extends State<ProviderCard> {
         firstGroup = false;
       }
       for (var i = 0; i < entry.value.length; i++) {
-        if (i > 0) widgets.add(const SizedBox(height: 9));
-        widgets.add(_WindowRow(window: entry.value[i], compact: compact));
+        // Entre janelas do mesmo grupo: 14px (era 9 — colado, pós-P22).
+        if (i > 0) widgets.add(const SizedBox(height: 14));
+        widgets.add(
+          _WindowRow(
+            window: entry.value[i],
+            compact: compact,
+            warningThreshold: widget.warningThreshold,
+            criticalThreshold: widget.criticalThreshold,
+          ),
+        );
       }
     }
     if (widget.onDemandWindows.isNotEmpty) {
@@ -354,7 +401,7 @@ class _ProviderCardState extends State<ProviderCard> {
               style: const TextStyle(fontSize: QdType.meta),
             ),
             style: TextButton.styleFrom(
-              minimumSize: const Size(0, 34),
+              minimumSize: const Size(0, 40),
               padding: const EdgeInsets.symmetric(horizontal: 6),
             ),
           ),
@@ -362,6 +409,17 @@ class _ProviderCardState extends State<ProviderCard> {
       );
     }
     return widgets;
+  }
+
+  /// Fonte + idade deste snapshot. Confiança fora do rodapé (decisão do
+  /// usuário no Ponto 3): o badge já mostra "estimado" quando é baixa.
+  String get _footerLabel {
+    final source = _friendlySource(snapshot);
+    final ago = relativeTime(snapshot.fetchedAt);
+    return _stale || snapshot.hasError
+        ? '$source · desatualizado $ago '
+              '(desde ${DateFormat('HH:mm').format(snapshot.fetchedAt.toLocal())})'
+        : '$source · atualizado $ago';
   }
 
   String? get _creditsLabel {
@@ -373,12 +431,16 @@ class _ProviderCardState extends State<ProviderCard> {
       return hasNote ? 'Créditos ilimitados · $note' : 'Créditos ilimitados';
     }
     final balance = credits.balance;
-    if (balance != null && balance > 0) {
-      final currency = credits.currency;
-      final amount = NumberFormat.simpleCurrency(
-        locale: 'pt_BR',
-        name: currency ?? 'BRL',
-      ).format(balance);
+    if (balance != null) {
+      // Saldo 0 também aparece (Ponto 22). Sem moeda do provedor, número
+      // puro pt-BR — nada de BRL presumido; com moeda, formata com ela.
+      final currency = credits.currency?.trim();
+      final amount = (currency == null || currency.isEmpty)
+          ? NumberFormat('#,##0.00', 'pt_BR').format(balance)
+          : NumberFormat.simpleCurrency(
+              locale: 'pt_BR',
+              name: currency,
+            ).format(balance);
       final value = 'Saldo: $amount';
       return hasNote ? '$value · $note' : value;
     }
@@ -392,11 +454,19 @@ class _Header extends StatelessWidget {
     required this.snapshot,
     required this.compact,
     required this.stale,
+    required this.worstStatus,
+    required this.auth,
+    required this.onRetry,
+    required this.refreshing,
   });
 
   final ProviderSnapshot snapshot;
   final bool compact;
   final bool stale;
+  final QuotaStatus worstStatus;
+  final bool auth;
+  final VoidCallback? onRetry;
+  final bool refreshing;
 
   @override
   Widget build(BuildContext context) {
@@ -417,14 +487,18 @@ class _Header extends StatelessWidget {
                 runSpacing: 3,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text(
-                    snapshot.provider.displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: palette.text,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
+                  Tooltip(
+                    // Nome completo no hover quando truncar (Ponto 15).
+                    message: snapshot.provider.displayName,
+                    child: Text(
+                      snapshot.provider.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: palette.text,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                   if (plan != null && plan.trim().isNotEmpty)
@@ -438,11 +512,43 @@ class _Header extends StatelessWidget {
                       ),
                     ),
                   if (snapshot.surface != null)
-                    SurfaceChip(
-                      surface: snapshot.surface!,
-                      authenticated:
-                          snapshot.errors.isEmpty &&
-                          snapshot.windows.isNotEmpty,
+                    // Superfície entre parênteses, discreta (decisão do
+                    // usuário): sem pill colorida na fileira do nome.
+                    // "· login" amarelo só com erro de auth de fato.
+                    Text(
+                      '(${snapshot.surface!.label}'
+                      '${hasAuthError(snapshot) ? ' · login' : ''})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: hasAuthError(snapshot)
+                            ? palette.yellow
+                            : palette.muted,
+                        fontSize: QdType.meta,
+                      ),
+                    ),
+                  // Refresh por provedor colado no chip (ghost, sem caixa):
+                  // na fileira principal ele flutuava no vão do Expanded.
+                  if (onRetry != null)
+                    IconButton(
+                      key: Key('card-refresh-${snapshot.provider.name}'),
+                      tooltip: 'Atualizar ${snapshot.provider.displayName}',
+                      onPressed: refreshing ? null : onRetry,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 32,
+                        height: 32,
+                      ),
+                      icon: refreshing
+                          ? SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: palette.green,
+                              ),
+                            )
+                          : const Icon(Icons.refresh_rounded, size: 16),
                     ),
                 ],
               ),
@@ -455,14 +561,11 @@ class _Header extends StatelessWidget {
           child: Align(
             alignment: Alignment.topRight,
             child: StatusBadge(
-              status: snapshot.worstWindow?.status ?? QuotaStatus.unknown,
+              status: worstStatus,
               confidence: snapshot.confidence,
               stale: stale,
-              auth: snapshot.errors.any(
-                (error) =>
-                    error.code == 'AUTH_EXPIRED' ||
-                    error.code == 'AUTH_MISSING',
-              ),
+              auth: auth,
+              error: snapshot.hasError && !auth,
             ),
           ),
         ),
@@ -472,34 +575,51 @@ class _Header extends StatelessWidget {
 }
 
 class _WindowRow extends StatelessWidget {
-  const _WindowRow({required this.window, required this.compact});
+  const _WindowRow({
+    required this.window,
+    required this.compact,
+    this.warningThreshold,
+    this.criticalThreshold,
+  });
 
   final QuotaWindow window;
   final bool compact;
+  final int? warningThreshold;
+  final int? criticalThreshold;
 
   @override
   Widget build(BuildContext context) {
     final palette = QdPalette.of(context);
     final reset = window.resetsAt;
+    // Faxina pós-P4: absoluto dispensa o relativo na linha visível (os
+    // dois são a mesma informação); relativo fica em semantics/tooltip.
+    // Sem fonte de reset, diz isso — não "sem reset" (parece "nunca zera").
     final resetLabel = reset == null
-        ? 'sem reset'
-        : 'reset ${relativeTime(reset)}';
+        ? 'renovação não informada'
+        : reset.isAfter(DateTime.now().toUtc())
+        ? 'renova ${formatWhen(reset)}'
+        : 'reset era ${formatWhen(reset)}';
+    final resetSemantics = reset == null
+        ? resetLabel
+        : '$resetLabel, ${relativeTime(reset)}';
     final used = formatPercent(window.usedPercent);
-    final remaining = formatPercent(window.remainingPercent);
+    // Restante derivado do usado (não do remainingPercent do provider, que
+    // pode ser arredondado à parte): bate com o KPI "Folga" (100 − usado).
+    final remaining = formatPercent(100 - window.usedPercent);
 
     return Semantics(
       container: true,
       label:
-          '${window.label}: $used por cento usado, restam $remaining, '
-          '$resetLabel',
+          '${window.label}: restam $remaining%, $used% usado, $resetSemantics',
       excludeSemantics: true,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Expanded(
+                flex: 2,
                 child: Text(
                   window.label,
                   maxLines: 1,
@@ -508,34 +628,57 @@ class _WindowRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              Tooltip(
-                message: 'Restam $remaining%',
-                child: Text(
-                  '$used%',
-                  style: TextStyle(
-                    color: palette.text,
-                    fontSize: compact ? 15 : 17,
-                    fontWeight: FontWeight.w700,
-                    height: 1.05,
-                    letterSpacing: -0.2,
-                    fontFeatures: QdType.numeric,
+              // Align+FittedBox: número colado na direita (flush) e, em
+              // 320px/fonte ampliada, reduz em vez de estourar o Row.
+              Flexible(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Tooltip(
+                      message:
+                          '$used% usado · restam $remaining%'
+                          '${reset == null ? '' : ' · $resetSemantics'}',
+                      child: Text(
+                        '$remaining% restantes',
+                        style: TextStyle(
+                          // Cor do status, igual ao mini (Ponto 13): antes o
+                          // card era sempre branco e o mini colorido.
+                          color: QuotaBar.colorFor(context, window.status),
+                          fontSize: compact ? 15 : 17,
+                          fontWeight: FontWeight.w700,
+                          height: 1.05,
+                          letterSpacing: -0.2,
+                          fontFeatures: QdType.numeric,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
             ],
           ),
-          SizedBox(height: compact ? 4 : 5),
+          SizedBox(height: compact ? 6 : 7),
           QuotaBar(
             usedPercent: window.usedPercent,
             status: window.status,
             height: compact ? 6 : 8,
+            warningThreshold: warningThreshold,
+            criticalThreshold: criticalThreshold,
           ),
-          const SizedBox(height: 3),
+          const SizedBox(height: 5),
+          // "% usado" divide a linha do reset: empilhá-lo sob o restante
+          // deixava um vão embaixo do rótulo da janela.
           Text(
-            resetLabel,
+            '$used% usado · $resetLabel',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: palette.dim, fontSize: QdType.micro),
+            style: TextStyle(
+              color: palette.dim,
+              fontSize: QdType.micro,
+              fontFeatures: QdType.numeric,
+            ),
           ),
         ],
       ),
@@ -549,7 +692,9 @@ String _friendlySource(ProviderSnapshot snapshot) {
     'claude-desktop-oauth' => 'sessão do Claude Desktop (ao vivo)',
     'claude-desktop-history' => 'histórico local do Claude Desktop (estimado)',
     'claude-oauth-usage' => 'API do Claude Code',
-    'opencode-db' => 'banco local do OpenCode',
+    // Os números sempre vêm da API de uso; o banco guarda só a credencial
+    // (Ponto 14 — antes lia "banco local", errado).
+    'opencode-db' => 'API do OpenCode',
     'opencode-usage-api' => 'API do OpenCode',
     'codex-app-server' => 'app-server do Codex',
     'codex-wham-usage' => 'API de uso do Codex',
@@ -574,11 +719,27 @@ class _AuthPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = QdPalette.of(context);
-    final missing = error.code == 'AUTH_MISSING';
-    final title = missing ? 'Credencial ausente' : 'Sessão expirada';
-    final message = error.message.trim().isEmpty
-        ? 'Renove o login na ferramenta original.'
-        : error.message;
+    // Título/ação por código (Ponto 8): permissão negada e credencial
+    // ilegível não são "sessão expirada" — e "Já renovei" não resolve
+    // permissão negada pelo sistema.
+    final title = switch (error.code) {
+      'AUTH_MISSING' => 'Credencial ausente',
+      'PERMISSION_DENIED' => 'Acesso negado à credencial',
+      'CREDENTIAL_UNREADABLE' => 'Credencial ilegível',
+      _ => 'Sessão expirada',
+    };
+    final message = error.message.trim().isNotEmpty
+        ? error.message
+        : switch (error.code) {
+            'PERMISSION_DENIED' =>
+              'O sistema negou acesso à credencial. Libere o acesso '
+                  'na ferramenta original e tente de novo.',
+            'CREDENTIAL_UNREADABLE' =>
+              'A credencial local não pôde ser lida. Faça login '
+                  'novamente na ferramenta original.',
+            _ => 'Renove o login na ferramenta original.',
+          };
+    final showRenewed = error.code != 'PERMISSION_DENIED';
 
     return Container(
       key: Key('auth-panel-${snapshot.provider.name}'),
@@ -622,12 +783,12 @@ class _AuthPanel extends StatelessWidget {
             spacing: 4,
             runSpacing: 4,
             children: [
-              if (onRetry != null)
+              if (onRetry != null && showRenewed)
                 TextButton(
                   onPressed: onRetry,
                   style: TextButton.styleFrom(
                     foregroundColor: palette.muted,
-                    minimumSize: const Size(0, 34),
+                    minimumSize: const Size(0, 40),
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     textStyle: const TextStyle(fontSize: QdType.meta),
                   ),
@@ -643,7 +804,7 @@ class _AuthPanel extends StatelessWidget {
                   side: BorderSide(
                     color: palette.yellow.withValues(alpha: 0.4),
                   ),
-                  minimumSize: const Size(0, 34),
+                  minimumSize: const Size(0, 40),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   textStyle: const TextStyle(
                     fontSize: QdType.meta,
@@ -703,7 +864,7 @@ class _NotInstalledPanel extends StatelessWidget {
                 TextButton(
                   onPressed: onOpenWizard,
                   style: TextButton.styleFrom(
-                    minimumSize: const Size(0, 34),
+                    minimumSize: const Size(0, 40),
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     textStyle: const TextStyle(fontSize: QdType.meta),
                   ),
@@ -762,6 +923,8 @@ class _ErrorPanel extends StatelessWidget {
                     'API_KEY_MODE' => 'Modo API key',
                     'CREDENTIAL_UNREADABLE' => 'Credencial ilegível',
                     'RATE_LIMITED' => 'Rate limit',
+                    'NETWORK' => 'Sem conexão',
+                    'SCHEMA_CHANGED' => 'Resposta inesperada',
                     _ => 'Falha ao consultar',
                   },
                   style: TextStyle(
@@ -771,17 +934,28 @@ class _ErrorPanel extends StatelessWidget {
                   ),
                 ),
               ),
-              if (onRetry != null && !blocked)
-                TextButton(
+              // Sem assinatura/modo API key, repetir a leitura não resolve
+              // nada até o plano mudar — sem botão "Tentar" inútil.
+              if (onRetry != null &&
+                  !blocked &&
+                  error.code != 'NO_SUBSCRIPTION' &&
+                  error.code != 'API_KEY_MODE')
+                TextButton.icon(
                   onPressed: onRetry,
+                  icon: const Icon(Icons.refresh, size: 13),
+                  label: const Text(
+                    'Tentar de novo',
+                    style: TextStyle(fontSize: QdType.meta),
+                  ),
                   style: TextButton.styleFrom(
                     foregroundColor: palette.red,
-                    minimumSize: const Size(0, 34),
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                  ),
-                  child: const Text(
-                    'Tentar',
-                    style: TextStyle(fontSize: QdType.meta),
+                    backgroundColor: palette.red.withValues(alpha: 0.1),
+                    side: BorderSide(color: palette.red.withValues(alpha: 0.4)),
+                    minimumSize: const Size(0, 40),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
                   ),
                 ),
             ],
@@ -789,7 +963,7 @@ class _ErrorPanel extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             blocked
-                ? 'Nova tentativa ${relativeTime(retryAt)}.'
+                ? '${error.message} Nova tentativa ${relativeTime(retryAt)}.'
                 : error.message,
             style: TextStyle(
               color: palette.muted,

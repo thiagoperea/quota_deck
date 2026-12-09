@@ -16,7 +16,7 @@ class _ResetsPanel extends StatelessWidget {
       compact: compact,
       child: resets.isEmpty
           ? Text(
-              'Nenhum reset agendado.',
+              'Nenhum reset nas próximas 48 h.',
               style: TextStyle(color: palette.muted, fontSize: QdType.small),
             )
           : Column(
@@ -42,7 +42,6 @@ class _ResetRow extends StatelessWidget {
     final palette = QdPalette.of(context);
     final window = reset.window;
     final resetAt = window.resetsAt!;
-    final color = QuotaBar.colorFor(context, window.status);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 7),
       child: Row(
@@ -53,13 +52,19 @@ class _ResetRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  _resetTitle(reset),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: palette.text,
-                    fontSize: compact ? QdType.meta : QdType.small,
+                Tooltip(
+                  // Título completo no hover quando truncar (Ponto 15).
+                  message: _resetTitle(reset),
+                  child: Text(
+                    _resetTitle(reset),
+                    // 2 linhas: o grupo no fim do título desambigua resets
+                    // de mesmo rótulo e não pode truncar em 1 linha.
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.text,
+                      fontSize: compact ? QdType.meta : QdType.small,
+                    ),
                   ),
                 ),
                 Text(
@@ -74,23 +79,8 @@ class _ResetRow extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 6),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-              color: palette.panel,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: palette.border),
-            ),
-            child: Text(
-              '${formatPercent(window.usedPercent)}%',
-              style: TextStyle(
-                color: color,
-                fontSize: QdType.micro,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
+          // Sem pill de % aqui (decisão do usuário): o painel é só sobre
+          // QUANDO renova; uso fica nos cards.
         ],
       ),
     );

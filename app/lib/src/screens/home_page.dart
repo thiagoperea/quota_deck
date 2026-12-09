@@ -16,7 +16,6 @@ import '../widgets/provider_card.dart';
 import '../widgets/provider_wizard.dart';
 import '../widgets/quota_bar.dart';
 import '../widgets/settings_sheet.dart';
-import '../widgets/sparkline.dart';
 import 'customize_page.dart';
 import 'mini_page.dart';
 import '../state/error_codes.dart';
@@ -25,8 +24,12 @@ part 'home/header.dart';
 part 'home/summary.dart';
 part 'home/content.dart';
 part 'home/resets_panel.dart';
-part 'home/trend_panel.dart';
 part 'home/auth_dialog.dart';
+
+/// Breakpoints únicos do layout (Ponto 20): abaixo de 600 o painel vira
+/// compacto; aos 760 o painel lateral aparece ao lado dos cards.
+const _compactBreakpoint = 600;
+const _widePanelBreakpoint = 760;
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key, this.compact = false});
@@ -75,23 +78,47 @@ class _HomePageState extends State<HomePage> {
   bool _wizardShown = false;
   final Map<String, GlobalKey> _cardKeys = {};
 
+  /// Card focado pela faixa de atenção (Ponto 12): id + timer do highlight.
+  String? _highlightId;
+  Timer? _highlightTimer;
+
+  /// Controller da rolagem da home (scrollbar visível, Ponto 22).
+  final ScrollController _scrollController = ScrollController();
+
+  String _cardId(int index, ProviderSnapshot snapshot) =>
+      '$index|${snapshot.provider.name}|${snapshot.surface?.name ?? ''}|'
+      '${snapshot.sourceId ?? snapshot.source}';
+
   GlobalKey _keyFor(int index, ProviderSnapshot snapshot) =>
-      _cardKeys.putIfAbsent(
-        '$index|${snapshot.provider.name}|${snapshot.surface?.name ?? ''}|'
-        '${snapshot.sourceId ?? snapshot.source}',
-        () => GlobalKey(),
-      );
+      _cardKeys.putIfAbsent(_cardId(index, snapshot), () => GlobalKey());
+
+  bool _isHighlighted(int index, ProviderSnapshot snapshot) =>
+      _highlightId == _cardId(index, snapshot);
 
   void _focusSnapshot(ProviderSnapshot snapshot) {
     final index = context.read<AppState>().visibleSnapshots.indexOf(snapshot);
     if (index < 0) return;
     final target = _keyFor(index, snapshot).currentContext;
     if (target == null) return;
+    // Highlight junto da rolagem (Ponto 12): sem ele o olho pousa no card
+    // errado em lista longa. Dura ~1,4s; novo foco substitui o anterior.
+    setState(() => _highlightId = _cardId(index, snapshot));
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => _highlightId = null);
+    });
     Scrollable.ensureVisible(
       target,
       duration: QdMotion.of(context, const Duration(milliseconds: 220)),
       alignment: 0.06,
     );
+  }
+
+  @override
+  void dispose() {
+    _highlightTimer?.cancel();
+    _scrollController.dispose();
+    super.dispose();
   }
 
   @override
@@ -114,6 +141,9 @@ class _HomePageState extends State<HomePage> {
   Future<void> _retryAndMaybeOnboard() async {
     final state = context.read<AppState>();
     await state.retry();
+    // Retry é ação nova do usuário (Ponto 16): pode reabrir a orientação
+    // se o onboarding ainda não foi concluído de verdade.
+    _wizardShown = false;
     await _maybeShowFirstRunWizard(state);
   }
 
@@ -131,7 +161,7 @@ class _HomePageState extends State<HomePage> {
     if (state.miniMode) return MiniPage(state: state);
     final palette = QdPalette.of(context);
     final viewportWidth = MediaQuery.sizeOf(context).width;
-    final compact = widget.compact || viewportWidth < 600;
+    final compact = widget.compact || viewportWidth < _compactBreakpoint;
 
     return CallbackShortcuts(
       bindings: {
@@ -166,91 +196,136 @@ class _HomePageState extends State<HomePage> {
                   constraints: BoxConstraints(
                     maxWidth: widget.compact ? 420 : 1180,
                   ),
-                  child: SingleChildScrollView(
-                    padding: EdgeInsets.fromLTRB(
-                      compact ? 12 : 24,
-                      compact ? 10 : 22,
-                      compact ? 12 : 24,
-                      compact ? 16 : 24,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _Header(
-                          state: state,
-                          compact: compact,
-                          onRefresh: () => unawaited(state.refresh()),
-                          onWizard: () =>
-                              unawaited(showProviderWizard(context)),
-                          onCustomize: () =>
-                              unawaited(showCustomizePage(context)),
-                          onSettings: () =>
-                              unawaited(showSettingsSheet(context)),
+                  // Header + banners fixos fora do scroll (Ponto 9, como
+                  // no mini): rola só o conteúdo.
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          compact ? 12 : 24,
+                          compact ? 10 : 22,
+                          compact ? 12 : 24,
+                          0,
                         ),
-                        if (state.update != null) ...[
-                          const SizedBox(height: 10),
-                          _UpdateBanner(state: state),
-                        ],
-                        if (state.trayWarning != null) ...[
-                          const SizedBox(height: 10),
-                          _TrayWarningBanner(message: state.trayWarning!),
-                        ],
-                        if (state.error != null && state.hasData) ...[
-                          const SizedBox(height: 12),
-                          ErrorCard(
-                            dense: true,
-                            message: state.error!,
-                            onRetry: () => unawaited(state.refresh()),
-                          ),
-                        ] else if (state.globalErrors.isNotEmpty &&
-                            state.visibleSnapshots.isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          ErrorCard(
-                            dense: true,
-                            message: state.globalErrors.first.message,
-                            onRetry: () => unawaited(state.refresh()),
-                          ),
-                        ],
-                        SizedBox(height: compact ? 12 : 18),
-                        if (state.loading && !state.hasData)
-                          _LoadingState(compact: compact)
-                        else if (state.error != null && !state.hasData)
-                          ErrorCard(
-                            message: state.error!,
-                            onRetry: () => unawaited(_retryAndMaybeOnboard()),
-                          )
-                        else if (state.isEmpty)
-                          OnboardingCard(
-                            noProvidersEnabled: !state.hasProvidersEnabled,
-                            onRetry: () => unawaited(_retryAndMaybeOnboard()),
-                            onOpenWizard: () =>
-                                unawaited(showProviderWizard(context)),
-                            onOpenSettings: () =>
-                                unawaited(showSettingsSheet(context)),
-                          )
-                        else ...[
-                          _SummaryStats(state: state, compact: compact),
-                          if (state.attentionProviders.isNotEmpty) ...[
-                            SizedBox(height: compact ? 8 : 10),
-                            _AttentionStrip(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _Header(
                               state: state,
                               compact: compact,
-                              onFocus: _focusSnapshot,
+                              onRefresh: () => unawaited(state.refresh()),
+                              onWizard: () =>
+                                  unawaited(showProviderWizard(context)),
+                              onCustomize: () =>
+                                  unawaited(showCustomizePage(context)),
+                              onSettings: () =>
+                                  unawaited(showSettingsSheet(context)),
                             ),
+                            if (state.update != null) ...[
+                              const SizedBox(height: 10),
+                              _UpdateBanner(state: state),
+                            ],
+                            if (state.trayWarning != null) ...[
+                              const SizedBox(height: 10),
+                              _TrayWarningBanner(message: state.trayWarning!),
+                            ],
+                            if (state.error != null && state.hasData) ...[
+                              const SizedBox(height: 12),
+                              ErrorCard(
+                                dense: true,
+                                message: state.error!,
+                                onRetry: () => unawaited(state.refresh()),
+                              ),
+                            ] else if (state.globalErrors.isNotEmpty &&
+                                state.visibleSnapshots.isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              ErrorCard(
+                                dense: true,
+                                message: state.globalErrors.first.message,
+                                onRetry: () => unawaited(state.refresh()),
+                              ),
+                            ],
                           ],
-                          SizedBox(height: compact ? 12 : 16),
-                          _Content(
-                            state: state,
-                            compact: compact,
-                            onAuthAction: (snapshot) =>
-                                _showAuthInstructions(context, snapshot),
-                            keyFor: _keyFor,
+                        ),
+                      ),
+                      // Separação visual da seção fixa: sem ela, o
+                      // conteúdo rolado clipa flush contra os botões.
+                      const SizedBox(height: 8),
+                      Divider(
+                        height: 1,
+                        thickness: 1,
+                        indent: compact ? 12 : 24,
+                        endIndent: compact ? 12 : 24,
+                        color: palette.border,
+                      ),
+                      Expanded(
+                        // Scrollbar só no scroll/hover (ajuste pós-P22 a
+                        // pedido do usuário): thumb persistente incomodava.
+                        child: Scrollbar(
+                          controller: _scrollController,
+                          thumbVisibility: false,
+                          child: SingleChildScrollView(
+                            controller: _scrollController,
+                            padding: EdgeInsets.fromLTRB(
+                              compact ? 12 : 24,
+                              compact ? 12 : 18,
+                              compact ? 12 : 24,
+                              compact ? 16 : 24,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (state.loading && !state.hasData)
+                                  _LoadingState(compact: compact, state: state)
+                                else if (state.error != null && !state.hasData)
+                                  ErrorCard(
+                                    message: state.error!,
+                                    onRetry: () =>
+                                        unawaited(_retryAndMaybeOnboard()),
+                                  )
+                                else if (state.isEmpty)
+                                  OnboardingCard(
+                                    noProvidersEnabled:
+                                        !state.hasProvidersEnabled,
+                                    onRetry: () =>
+                                        unawaited(_retryAndMaybeOnboard()),
+                                    onOpenWizard: () =>
+                                        unawaited(showProviderWizard(context)),
+                                    onOpenSettings: () =>
+                                        unawaited(showSettingsSheet(context)),
+                                  )
+                                else ...[
+                                  _SummaryStats(state: state, compact: compact),
+                                  if (state.attentionProviders.isNotEmpty) ...[
+                                    SizedBox(height: compact ? 8 : 10),
+                                    _AttentionStrip(
+                                      state: state,
+                                      compact: compact,
+                                      onFocus: _focusSnapshot,
+                                    ),
+                                  ],
+                                  SizedBox(height: compact ? 12 : 16),
+                                  _Content(
+                                    state: state,
+                                    compact: compact,
+                                    onAuthAction: (snapshot) =>
+                                        _showAuthInstructions(
+                                          context,
+                                          snapshot,
+                                        ),
+                                    keyFor: _keyFor,
+                                    isHighlighted: _isHighlighted,
+                                  ),
+                                ],
+                                SizedBox(height: compact ? 14 : 20),
+                                _Footer(state: state),
+                              ],
+                            ),
                           ),
-                        ],
-                        SizedBox(height: compact ? 14 : 20),
-                        _Footer(state: state),
-                      ],
-                    ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -274,33 +349,5 @@ String _resetTitle(UpcomingReset reset) {
   return '$base · ${group.toUpperCase()}';
 }
 
-String _formatResetValue(DateTime value) {
-  final local = value.toLocal();
-  final now = DateTime.now();
-  if (_sameDay(local, now)) {
-    return DateFormat('HH:mm').format(local);
-  }
-  return DateFormat('dd/MM HH:mm').format(local);
-}
-
-String _formatWhen(DateTime value) {
-  final local = value.toLocal();
-  final now = DateTime.now();
-  final today = DateTime(now.year, now.month, now.day);
-  final day = DateTime(local.year, local.month, local.day);
-  final difference = day.difference(today).inDays;
-  final time = DateFormat('HH:mm').format(local);
-  if (difference == 0) return 'hoje $time';
-  if (difference == 1) return 'amanhã $time';
-  return DateFormat('dd/MM HH:mm').format(local);
-}
-
-bool _sameDay(DateTime a, DateTime b) =>
-    a.year == b.year && a.month == b.month && a.day == b.day;
-
-String _formatEta(double? hours) {
-  if (hours == null) return '—';
-  if (hours < 1) return '${(hours * 60).round()} min';
-  if (hours < 24) return '${_decimal(hours)} h';
-  return '${_decimal(hours / 24)} d';
-}
+// Formato único de "quando" (models.formatWhen), usado por KPI e painel.
+String _formatWhen(DateTime value) => formatWhen(value);

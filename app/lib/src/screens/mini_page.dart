@@ -66,6 +66,17 @@ class MiniPage extends StatelessWidget {
                           for (final snapshot in state.visibleSnapshots) ...[
                             _MiniProviderRow(
                               snapshot: snapshot,
+                              // Ticks dos limiares na barra (Ponto 13), igual
+                              // ao card — valores da config via AppState.
+                              warningThreshold: state.config.warningThreshold,
+                              criticalThreshold: state.config.criticalThreshold,
+                              // Auth no mini é clicável (Ponto 11): o fluxo
+                              // de renovação (_AuthPanel) vive no dashboard.
+                              onRenewLogin: () =>
+                                  unawaited(openDashboardWindow(state)),
+                              stale:
+                                  snapshot.stale ||
+                                  state.refreshFailedFor(snapshot.provider),
                               windows: state.windowsFor(
                                 snapshot,
                                 includeOnDemand: false,
@@ -100,7 +111,10 @@ class _MiniFreshness extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = QdPalette.of(context);
-    final problem = state.error != null || state.hasStaleData;
+    // Mesma definição do header (Ponto 3): falha de refresh ou snapshot
+    // stale — não qualquer _error (ex.: erro ao salvar config).
+    final problem =
+        state.anyRefreshFailed || state.visibleSnapshots.any((s) => s.stale);
     final last = state.lastUpdatedAt;
     final age = last == null ? null : relativeTime(last);
     final label = age == null ? 'carregando dados' : 'atualizado $age';
@@ -136,7 +150,7 @@ class _MiniFreshness extends StatelessWidget {
           const SizedBox(width: 5),
           Expanded(
             child: Text(
-              state.error != null
+              state.anyRefreshFailed
                   ? (age == null
                         ? 'Sem atualizar'
                         : 'Sem atualizar · dados de $age')
@@ -152,7 +166,7 @@ class _MiniFreshness extends StatelessWidget {
                 : () => unawaited(state.refresh()),
             style: TextButton.styleFrom(
               foregroundColor: palette.yellow,
-              minimumSize: const Size(0, 28),
+              minimumSize: const Size(0, 40),
               padding: const EdgeInsets.symmetric(horizontal: 8),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               textStyle: const TextStyle(
@@ -160,7 +174,7 @@ class _MiniFreshness extends StatelessWidget {
                 fontWeight: FontWeight.w700,
               ),
             ),
-            child: const Text('Tentar'),
+            child: const Text('Tentar de novo'),
           ),
         ],
       ),
@@ -190,7 +204,20 @@ class _MiniUpdate extends StatelessWidget {
           const SizedBox(width: 6),
           Expanded(
             child: InkWell(
-              onTap: () => unawaited(state.openUpdate()),
+              // Mesmo feedback do banner (Ponto 19): falha não é silenciosa.
+              onTap: () async {
+                final ok = await state.openUpdate();
+                if (!ok && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Não foi possível abrir a página de download.',
+                      ),
+                      behavior: SnackBarBehavior.floating,
+                    ),
+                  );
+                }
+              },
               child: Text(
                 'v${info.version} disponível · baixar',
                 maxLines: 1,
@@ -207,7 +234,7 @@ class _MiniUpdate extends StatelessWidget {
             tooltip: 'Dispensar',
             onPressed: state.dismissUpdate,
             icon: const Icon(Icons.close, size: 13),
-            constraints: const BoxConstraints.tightFor(width: 26, height: 26),
+            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
             padding: EdgeInsets.zero,
           ),
         ],
@@ -334,7 +361,7 @@ class _IconButton extends StatelessWidget {
           padding: EdgeInsets.zero,
           style: IconButton.styleFrom(
             backgroundColor: palette.panel2,
-            side: BorderSide(color: palette.border),
+            side: BorderSide(color: palette.borderStrong),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(8),
             ),
@@ -351,11 +378,23 @@ class _MiniProviderRow extends StatefulWidget {
     required this.snapshot,
     required this.windows,
     required this.onDemandWindows,
+    required this.stale,
+    required this.onRenewLogin,
+    required this.warningThreshold,
+    required this.criticalThreshold,
   });
 
   final ProviderSnapshot snapshot;
   final List<QuotaWindow> windows;
   final List<QuotaWindow> onDemandWindows;
+  final int warningThreshold;
+  final int criticalThreshold;
+
+  /// Toque no selo de auth: abre o dashboard (fluxo de renovação).
+  final VoidCallback onRenewLogin;
+
+  /// Dado velho ou refresh falho deste provedor (Ponto 3).
+  final bool stale;
 
   @override
   State<_MiniProviderRow> createState() => _MiniProviderRowState();
@@ -402,14 +441,17 @@ class _MiniProviderRowState extends State<_MiniProviderRow> {
               ProviderAvatar(provider: snapshot.provider, size: 18),
               const SizedBox(width: 7),
               Flexible(
-                child: Text(
-                  snapshot.provider.displayName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: palette.text,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                child: Tooltip(
+                  message: snapshot.provider.displayName,
+                  child: Text(
+                    snapshot.provider.displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.text,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ),
@@ -430,8 +472,32 @@ class _MiniProviderRowState extends State<_MiniProviderRow> {
               const Spacer(),
               if (_authError)
                 Flexible(
+                  // Botão, não texto morto (Ponto 11): leva ao _AuthPanel
+                  // do dashboard, onde estão instruções + "Já renovei".
+                  child: TextButton(
+                    key: Key('mini-auth-${snapshot.provider.name}'),
+                    onPressed: widget.onRenewLogin,
+                    style: TextButton.styleFrom(
+                      foregroundColor: palette.yellow,
+                      minimumSize: const Size(0, 40),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      textStyle: const TextStyle(
+                        fontSize: QdType.micro,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    child: const Text(
+                      'login necessário · renovar',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                )
+              else if (widget.stale)
+                Flexible(
                   child: Text(
-                    'login necessário',
+                    'desatualizado ${relativeTime(snapshot.fetchedAt)}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -472,8 +538,13 @@ class _MiniProviderRowState extends State<_MiniProviderRow> {
               else
                 const SizedBox(height: 6),
               for (var i = 0; i < entry.value.length; i++) ...[
-                if (i > 0) const SizedBox(height: 6),
-                _MiniWindowRow(window: entry.value[i]),
+                // Respiro entre janelas (pós-P22, igual ao card atenuado).
+                if (i > 0) const SizedBox(height: 10),
+                _MiniWindowRow(
+                  window: entry.value[i],
+                  warningThreshold: widget.warningThreshold,
+                  criticalThreshold: widget.criticalThreshold,
+                ),
               ],
             ],
           if (widget.onDemandWindows.isNotEmpty)
@@ -493,7 +564,7 @@ class _MiniProviderRowState extends State<_MiniProviderRow> {
                   style: const TextStyle(fontSize: QdType.micro),
                 ),
                 style: TextButton.styleFrom(
-                  minimumSize: const Size(0, 24),
+                  minimumSize: const Size(0, 40),
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                 ),
               ),
@@ -505,53 +576,99 @@ class _MiniProviderRowState extends State<_MiniProviderRow> {
 }
 
 class _MiniWindowRow extends StatelessWidget {
-  const _MiniWindowRow({required this.window});
+  const _MiniWindowRow({
+    required this.window,
+    required this.warningThreshold,
+    required this.criticalThreshold,
+  });
 
   final QuotaWindow window;
+  final int warningThreshold;
+  final int criticalThreshold;
 
   @override
   Widget build(BuildContext context) {
     final palette = QdPalette.of(context);
     final reset = window.resetsAt;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                window.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: palette.muted, fontSize: 11),
+    final used = formatPercent(window.usedPercent);
+    // Mesmo par do card: restante derivado do usado (bate com o KPI Folga).
+    final remaining = formatPercent(100 - window.usedPercent);
+    // Faxina pós-P4: absoluto dispensa o relativo duplicado na linha
+    // visível; o relativo fica no semantics (Ponto 15 — igual ao card).
+    final metaText = reset == null
+        ? '$used% usado · renovação não informada'
+        : reset.isAfter(DateTime.now().toUtc())
+        ? '$used% usado · renova ${formatWhen(reset)}'
+        : '$used% usado · reset era ${formatWhen(reset)}';
+    final semanticsLabel =
+        '${window.label}: restam $remaining%, $metaText'
+        '${reset == null ? '' : ', ${relativeTime(reset)}'}';
+    return Semantics(
+      container: true,
+      label: semanticsLabel,
+      excludeSemantics: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                flex: 2,
+                child: Text(
+                  window.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: palette.muted, fontSize: 11),
+                ),
               ),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              '${formatPercent(window.usedPercent)}%',
-              style: TextStyle(
-                color: QuotaBar.colorFor(context, window.status),
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                fontFeatures: const [FontFeature.tabularFigures()],
+              const SizedBox(width: 8),
+              // Align+FittedBox: número colado na direita (flush) e, em
+              // janela estreita/fonte ampliada, reduz em vez de estourar.
+              Flexible(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      '$remaining% restantes',
+                      style: TextStyle(
+                        color: QuotaBar.colorFor(context, window.status),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 3),
-        QuotaBar(
-          usedPercent: window.usedPercent,
-          status: window.status,
-          height: 4,
-        ),
-        if (reset != null) ...[
+            ],
+          ),
+          const SizedBox(height: 3),
+          QuotaBar(
+            usedPercent: window.usedPercent,
+            status: window.status,
+            height: 4,
+            warningThreshold: warningThreshold,
+            criticalThreshold: criticalThreshold,
+          ),
+          // "% usado" divide a linha do reset (sempre presente): no mini,
+          // empilhar usado sob o restante criava um vão sob o rótulo.
+          // Reset no mesmo formato absoluto+relativo do card (Ponto 4).
           const SizedBox(height: 2),
           Text(
-            'reset ${relativeTime(reset)}',
-            style: TextStyle(color: palette.dim, fontSize: QdType.micro),
+            metaText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: palette.dim,
+              fontSize: QdType.micro,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ],
-      ],
+      ),
     );
   }
 }
@@ -591,6 +708,33 @@ class _MiniEmpty extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = QdPalette.of(context);
+    // 3 causas de "nada visível" com saída própria (Ponto 11): erro de
+    // carga ≠ nada detectado ≠ tudo desativado/oculto nas configurações.
+    final errorText = state.detectionError ?? state.error;
+    final String message;
+    final Widget action;
+    if (errorText != null) {
+      message = errorText;
+      action = TextButton(
+        key: const Key('mini-empty-retry'),
+        onPressed: () => unawaited(state.retry()),
+        child: const Text('Tentar de novo'),
+      );
+    } else if (!state.hasAnySnapshot) {
+      message = 'Nenhum provedor detectado.';
+      action = TextButton(
+        key: const Key('mini-empty-wizard'),
+        onPressed: () => unawaited(showProviderWizard(context)),
+        child: const Text('Assistente'),
+      );
+    } else {
+      message = 'Nenhum provedor visível — todos desativados ou ocultos.';
+      action = TextButton(
+        key: const Key('mini-empty-settings'),
+        onPressed: () => unawaited(showSettingsSheet(context)),
+        child: const Text('Configurações'),
+      );
+    }
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -602,7 +746,7 @@ class _MiniEmpty extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            state.error ?? 'Nenhum provedor detectado.',
+            message,
             style: TextStyle(
               color: palette.muted,
               fontSize: QdType.small,
@@ -610,18 +754,7 @@ class _MiniEmpty extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
-          Row(
-            children: [
-              TextButton(
-                onPressed: () => unawaited(state.retry()),
-                child: const Text('Verificar'),
-              ),
-              TextButton(
-                onPressed: () => unawaited(showProviderWizard(context)),
-                child: const Text('Assistente'),
-              ),
-            ],
-          ),
+          Row(children: [action]),
         ],
       ),
     );
@@ -636,14 +769,15 @@ class _Footer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 36,
+      height: 44,
       child: FilledButton.icon(
         key: const Key('mini-open-dashboard'),
         onPressed: () => unawaited(openDashboardWindow(state)),
         icon: const Icon(Icons.open_in_full, size: 15),
         label: const Text('Abrir dashboard'),
         style: FilledButton.styleFrom(
-          minimumSize: const Size(0, 36),
+          // FilledButton do tema promete 44 (Ponto 15).
+          minimumSize: const Size(0, 44),
           textStyle: const TextStyle(
             fontSize: QdType.meta,
             fontWeight: FontWeight.w600,

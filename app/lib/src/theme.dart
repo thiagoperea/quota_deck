@@ -16,7 +16,6 @@ class QdPalette extends ThemeExtension<QdPalette> {
     required this.yellow,
     required this.red,
     required this.blue,
-    required this.purple,
   });
 
   final Color bg;
@@ -35,7 +34,6 @@ class QdPalette extends ThemeExtension<QdPalette> {
   final Color yellow;
   final Color red;
   final Color blue;
-  final Color purple;
 
   static const dark = QdPalette(
     bg: Color(0xFF0F1115),
@@ -44,13 +42,13 @@ class QdPalette extends ThemeExtension<QdPalette> {
     border: Color(0xFF2A303C),
     borderStrong: Color(0xFF626D82),
     text: Color(0xFFE8EBF2),
-    muted: Color(0xFF98A1B3),
-    dim: Color(0xFFA8B2C4),
+    // muted > dim no dark (Ponto 15): antes o dim era o mais claro dos dois.
+    muted: Color(0xFFA8B2C4),
+    dim: Color(0xFF98A1B3),
     green: Color(0xFF3DDC97),
     yellow: Color(0xFFF5C451),
     red: Color(0xFFFF6B6B),
     blue: Color(0xFF6EA8FE),
-    purple: Color(0xFFB197FC),
   );
 
   static const light = QdPalette(
@@ -66,7 +64,6 @@ class QdPalette extends ThemeExtension<QdPalette> {
     yellow: Color(0xFF7A4E0A),
     red: Color(0xFFB42318),
     blue: Color(0xFF1D4ED8),
-    purple: Color(0xFF6B46C1),
   );
 
   static QdPalette of(BuildContext context) =>
@@ -86,7 +83,6 @@ class QdPalette extends ThemeExtension<QdPalette> {
     Color? yellow,
     Color? red,
     Color? blue,
-    Color? purple,
   }) => QdPalette(
     bg: bg ?? this.bg,
     panel: panel ?? this.panel,
@@ -100,7 +96,6 @@ class QdPalette extends ThemeExtension<QdPalette> {
     yellow: yellow ?? this.yellow,
     red: red ?? this.red,
     blue: blue ?? this.blue,
-    purple: purple ?? this.purple,
   );
 
   @override
@@ -119,7 +114,6 @@ class QdPalette extends ThemeExtension<QdPalette> {
       yellow: Color.lerp(yellow, other.yellow, t)!,
       red: Color.lerp(red, other.red, t)!,
       blue: Color.lerp(blue, other.blue, t)!,
-      purple: Color.lerp(purple, other.purple, t)!,
     );
   }
 }
@@ -138,17 +132,6 @@ abstract final class QdType {
   /// Números que mudam (%, horários): dígitos de largura fixa evitam
   /// o "pulo" a cada atualização.
   static const numeric = <FontFeature>[FontFeature.tabularFigures()];
-}
-
-/// Grade de espaçamento (8 pt, com meios passos para micro-layouts).
-abstract final class QdSpace {
-  static const xs = 2.0;
-  static const sm = 4.0;
-  static const md = 6.0;
-  static const base = 8.0;
-  static const lg = 12.0;
-  static const xl = 16.0;
-  static const xxl = 24.0;
 }
 
 /// Raios de canto padronizados.
@@ -233,7 +216,8 @@ ThemeData _buildTheme(Brightness brightness, QdPalette palette) {
     dividerColor: palette.border,
     textTheme: textTheme,
     extensions: <ThemeExtension<dynamic>>[palette],
-    splashFactory: InkSparkle.splashFactory,
+    // Ripple discreto no desktop (Ponto 22): o InkSparkle é efeito mobile.
+    splashFactory: InkRipple.splashFactory,
     visualDensity: VisualDensity.standard,
     cardTheme: CardThemeData(
       color: palette.panel2,
