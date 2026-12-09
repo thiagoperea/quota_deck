@@ -124,7 +124,7 @@ class LocalQuotaApi implements QuotaApi {
       rethrow;
     } catch (error) {
       if (client != null) _discard(client);
-      throw ApiException('O core de quotas falhou: $error');
+      throw ApiException(friendlyCoreError(error));
     }
   }
 
@@ -495,7 +495,7 @@ Future<void> _coreWorkerMain(List<Object?> args) async {
       final data = await _dispatch(core, op, callArgs);
       host.send({'id': id, 'ok': true, 'data': data});
     } catch (error) {
-      host.send({'id': id, 'ok': false, 'error': _friendlyError(error)});
+      host.send({'id': id, 'ok': false, 'error': friendlyCoreError(error)});
     }
   }
 }
@@ -561,8 +561,32 @@ Future<Map<String, dynamic>> _dispatch(
   }
 }
 
-String _friendlyError(Object error) {
+/// Mensagem amigável (PT, acionável) para qualquer erro do core/isolate.
+/// Exceções cruas nunca viram texto de tela: viram uma destas frases —
+/// o tipo concreto fica só no log local de erros não tratados.
+@visibleForTesting
+String friendlyCoreError(Object error) {
   if (error is QdeckException) return error.message;
-  final text = error.toString();
-  return text.startsWith('Exception: ') ? text.substring(11) : text;
+  if (error is ApiException) return error.message;
+  if (error is SocketException) {
+    return 'Sem conexão. Verifique a rede ou o proxy e tente novamente.';
+  }
+  if (error is HandshakeException || error is TlsException) {
+    return 'Falha de TLS. Verifique proxy, certificado ou relógio do '
+        'sistema e tente novamente.';
+  }
+  if (error is TimeoutException) {
+    return 'Tempo esgotado ao falar com o core de quotas. '
+        'Tente novamente.';
+  }
+  if (error is FileSystemException) {
+    return 'Não foi possível acessar os dados locais. Verifique '
+        'permissões e espaço em disco e tente novamente.';
+  }
+  if (error is FormatException) {
+    return 'Resposta inesperada dos dados locais. Se persistir, '
+        'rode qdeck doctor.';
+  }
+  return 'Falha inesperada no core de quotas. Tente novamente; '
+      'se persistir, rode qdeck doctor.';
 }

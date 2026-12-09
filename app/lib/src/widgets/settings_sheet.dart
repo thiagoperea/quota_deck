@@ -5,7 +5,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:quota_deck_models/quota_deck_models.dart';
 
-import '../app.dart';
 import '../screens/customize_page.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
@@ -39,6 +38,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
   bool _saving = false;
   bool _allowPop = false;
   String? _error;
+  final ScrollController _scrollController = ScrollController();
 
   static const _refreshOptions = [30, 60, 120];
 
@@ -56,6 +56,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
 
   @override
   void dispose() {
+    _scrollController.dispose();
     widget.state.removeListener(_onStateChanged);
     // Fechou sem salvar (arrastar, Esc, voltar): o preview não pode ficar.
     // Fora do frame atual, porque notificar durante o unmount é proibido.
@@ -216,329 +217,345 @@ class _SettingsSheetState extends State<SettingsSheet> {
                 ),
                 _header(palette),
                 Flexible(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(18, 6, 18, 12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const _SectionLabel('Provedores'),
-                        Material(
-                          color: palette.panel2,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            side: BorderSide(color: palette.border),
+                  // Scrollbar só no scroll/hover (ajuste pós-P22).
+                  child: Scrollbar(
+                    controller: _scrollController,
+                    thumbVisibility: false,
+                    child: SingleChildScrollView(
+                      controller: _scrollController,
+                      padding: const EdgeInsets.fromLTRB(18, 6, 18, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const _SectionLabel('Provedores'),
+                          Material(
+                            color: palette.panel2,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              side: BorderSide(color: palette.borderStrong),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: Column(
+                              children: [
+                                for (
+                                  var i = 0;
+                                  i < _installedProviders.length;
+                                  i++
+                                )
+                                  _providerTile(
+                                    _installedProviders[i],
+                                    showDivider: i > 0,
+                                  ),
+                                if (_installedProviders.isEmpty)
+                                  const Padding(
+                                    padding: EdgeInsets.all(14),
+                                    child: Text(
+                                      'Nenhum provedor detectado nesta máquina.',
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
-                          clipBehavior: Clip.antiAlias,
-                          child: Column(
-                            children: [
-                              for (
-                                var i = 0;
-                                i < _installedProviders.length;
-                                i++
-                              )
-                                _providerTile(
-                                  _installedProviders[i],
-                                  showDivider: i > 0,
-                                ),
-                              if (_installedProviders.isEmpty)
-                                const Padding(
-                                  padding: EdgeInsets.all(14),
+                          if (_missingProviders.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
                                   child: Text(
-                                    'Nenhum provedor detectado nesta máquina.',
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        if (_missingProviders.isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  'Não instalado: '
-                                  '${_missingProviders.map((p) => p.displayName).join(', ')}',
-                                  style: TextStyle(
-                                    color: palette.muted,
-                                    fontSize: QdType.micro,
-                                  ),
-                                ),
-                              ),
-                              TextButton(
-                                key: const Key('settings-open-wizard'),
-                                onPressed: () =>
-                                    unawaited(showProviderWizard(context)),
-                                child: const Text('Abrir assistente'),
-                              ),
-                            ],
-                          ),
-                        ],
-                        const SizedBox(height: 16),
-                        const _SectionLabel('Painel'),
-                        Material(
-                          color: palette.panel2,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            side: BorderSide(color: palette.border),
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: ListTile(
-                            key: const Key('settings-customize'),
-                            leading: Icon(
-                              Icons.view_quilt,
-                              size: 18,
-                              color: palette.muted,
-                            ),
-                            title: Text(
-                              'Personalizar ordem e janelas',
-                              style: TextStyle(
-                                color: palette.text,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                            subtitle: Text(
-                              'Sempre visível, sob demanda ou oculta.',
-                              style: TextStyle(
-                                color: palette.muted,
-                                fontSize: 10,
-                              ),
-                            ),
-                            trailing: Icon(
-                              Icons.chevron_right,
-                              size: 18,
-                              color: palette.dim,
-                            ),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                            ),
-                            onTap: () async {
-                              final navigator = Navigator.of(context);
-                              if (_dirty && !_saving) {
-                                final discard = await _confirmDiscard();
-                                if (!discard) return;
-                              } else {
-                                navigator.pop();
-                              }
-                              if (!mounted) return;
-                              final host = rootNavigatorKey.currentContext;
-                              if (host != null && host.mounted) {
-                                unawaited(showCustomizePage(host));
-                              }
-                            },
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        const _SectionLabel('Notificações'),
-                        Material(
-                          color: palette.panel2,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            side: BorderSide(color: palette.border),
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: Column(
-                            children: [
-                              SwitchListTile(
-                                key: const Key('settings-notifications'),
-                                value: _config.notificationsEnabled,
-                                onChanged: (value) => setState(() {
-                                  _config = _config.copyWith(
-                                    notificationsEnabled: value,
-                                  );
-                                }),
-                                title: Text(
-                                  'Avisar ao cruzar limites',
-                                  style: TextStyle(
-                                    color: palette.text,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                                subtitle: Text(
-                                  'Funciona com a janela na bandeja.',
-                                  style: TextStyle(
-                                    color: palette.muted,
-                                    fontSize: 10,
-                                  ),
-                                ),
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                ),
-                              ),
-                              if (_config.notificationsEnabled) ...[
-                                Divider(height: 1, color: palette.border),
-                                _thresholdSlider(
-                                  key: const Key('settings-warning'),
-                                  label: 'Aviso',
-                                  value: _config.warningThreshold,
-                                  min: 50,
-                                  max: 90,
-                                  onChanged: (value) => setState(() {
-                                    final critical =
-                                        value + 5 > _config.criticalThreshold
-                                        ? value + 5
-                                        : _config.criticalThreshold;
-                                    _config = _config.copyWith(
-                                      warningThreshold: value,
-                                      criticalThreshold: critical.clamp(
-                                        55,
-                                        100,
-                                      ),
-                                    );
-                                  }),
-                                ),
-                                _thresholdSlider(
-                                  key: const Key('settings-critical'),
-                                  label: 'Crítico',
-                                  value: _config.criticalThreshold,
-                                  min: _config.warningThreshold + 5,
-                                  max: 100,
-                                  onChanged: (value) => setState(() {
-                                    _config = _config.copyWith(
-                                      criticalThreshold: value,
-                                    );
-                                  }),
-                                ),
-                                Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: TextButton.icon(
-                                    key: const Key('settings-notify-test'),
-                                    onPressed: () async {
-                                      final ok = await widget.state
-                                          .sendTestNotification();
-                                      if (!context.mounted) return;
-                                      ScaffoldMessenger.of(
-                                        context,
-                                      ).showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            ok
-                                                ? 'Notificação enviada.'
-                                                : 'Notificação indisponível.',
-                                          ),
-                                        ),
-                                      );
-                                    },
-                                    icon: const Icon(
-                                      Icons.notifications_active_outlined,
-                                      size: 15,
-                                    ),
-                                    label: const Text(
-                                      'Testar notificação',
-                                      style: TextStyle(fontSize: QdType.meta),
+                                    'Não detectado: '
+                                    '${_missingProviders.map((p) => p.displayName).join(', ')}',
+                                    style: TextStyle(
+                                      color: palette.muted,
+                                      fontSize: QdType.micro,
                                     ),
                                   ),
+                                ),
+                                TextButton(
+                                  key: const Key('settings-open-wizard'),
+                                  onPressed: () =>
+                                      unawaited(showProviderWizard(context)),
+                                  child: const Text('Abrir assistente'),
                                 ),
                               ],
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        const _SectionLabel('Atualizações'),
-                        Material(
-                          color: palette.panel2,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            side: BorderSide(color: palette.border),
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: SwitchListTile(
-                            key: const Key('settings-check-updates'),
-                            value: _config.checkUpdates,
-                            onChanged: (value) => setState(() {
-                              _config = _config.copyWith(checkUpdates: value);
-                            }),
-                            title: Text(
-                              'Verificar novas versões',
-                              style: TextStyle(
-                                color: palette.text,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w500,
-                              ),
                             ),
-                            subtitle: Text(
-                              'Consulta a última release uma vez por dia.',
-                              style: TextStyle(
+                          ],
+                          const SizedBox(height: 16),
+                          const _SectionLabel('Painel'),
+                          Material(
+                            color: palette.panel2,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              side: BorderSide(color: palette.borderStrong),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: ListTile(
+                              key: const Key('settings-customize'),
+                              leading: Icon(
+                                Icons.view_quilt,
+                                size: 18,
                                 color: palette.muted,
-                                fontSize: 10,
+                              ),
+                              title: Text(
+                                'Personalizar ordem e janelas',
+                                style: TextStyle(
+                                  color: palette.text,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              subtitle: Text(
+                                'Sempre visível, sob demanda ou oculta.',
+                                style: TextStyle(
+                                  color: palette.muted,
+                                  fontSize: QdType.micro,
+                                ),
+                              ),
+                              trailing: Icon(
+                                Icons.chevron_right,
+                                size: 18,
+                                color: palette.dim,
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              onTap: () async {
+                                // Por cima da sheet (Ponto 18): o rascunho do
+                                // settings fica intacto embaixo; ao voltar,
+                                // ressincronizo só a personalização salva no
+                                // estado p/ o Salvar não sobrescrevê-la.
+                                await showCustomizePage(context);
+                                if (!mounted) return;
+                                final saved = widget.state.config;
+                                setState(() {
+                                  _config = _config.copyWith(
+                                    providerOrder: saved.providerOrder,
+                                    windowVisibility: saved.windowVisibility,
+                                  );
+                                  _initial = _initial.copyWith(
+                                    providerOrder: saved.providerOrder,
+                                    windowVisibility: saved.windowVisibility,
+                                  );
+                                });
+                              },
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          const _SectionLabel('Notificações'),
+                          Material(
+                            color: palette.panel2,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              side: BorderSide(color: palette.borderStrong),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: Column(
+                              children: [
+                                SwitchListTile(
+                                  key: const Key('settings-notifications'),
+                                  value: _config.notificationsEnabled,
+                                  onChanged: (value) => setState(() {
+                                    _config = _config.copyWith(
+                                      notificationsEnabled: value,
+                                    );
+                                  }),
+                                  title: Text(
+                                    'Avisar ao cruzar limites',
+                                    style: TextStyle(
+                                      color: palette.text,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    'Funciona com a janela na bandeja.',
+                                    style: TextStyle(
+                                      color: palette.muted,
+                                      fontSize: QdType.micro,
+                                    ),
+                                  ),
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                  ),
+                                ),
+                                if (_config.notificationsEnabled) ...[
+                                  Divider(height: 1, color: palette.border),
+                                  _thresholdSlider(
+                                    key: const Key('settings-warning'),
+                                    label: 'Aviso',
+                                    value: _config.warningThreshold,
+                                    min: 50,
+                                    max: 90,
+                                    onChanged: (value) => setState(() {
+                                      final critical =
+                                          value + 5 > _config.criticalThreshold
+                                          ? value + 5
+                                          : _config.criticalThreshold;
+                                      _config = _config.copyWith(
+                                        warningThreshold: value,
+                                        criticalThreshold: critical.clamp(
+                                          55,
+                                          100,
+                                        ),
+                                      );
+                                    }),
+                                  ),
+                                  _thresholdSlider(
+                                    key: const Key('settings-critical'),
+                                    label: 'Crítico',
+                                    value: _config.criticalThreshold,
+                                    min: _config.warningThreshold + 5,
+                                    max: 100,
+                                    onChanged: (value) => setState(() {
+                                      _config = _config.copyWith(
+                                        criticalThreshold: value,
+                                      );
+                                    }),
+                                  ),
+                                  Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: TextButton.icon(
+                                      key: const Key('settings-notify-test'),
+                                      onPressed: () async {
+                                        final ok = await widget.state
+                                            .sendTestNotification();
+                                        if (!context.mounted) return;
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              ok
+                                                  ? 'Notificação enviada.'
+                                                  : 'Notificação indisponível.',
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                      icon: const Icon(
+                                        Icons.notifications_active_outlined,
+                                        size: 15,
+                                      ),
+                                      label: const Text(
+                                        'Testar notificação',
+                                        style: TextStyle(fontSize: QdType.meta),
+                                      ),
+                                    ),
+                                  ),
+                                  // Respiro (Ponto 22): o botão era o último
+                                  // item colado na borda do container.
+                                  const SizedBox(height: 8),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          const _SectionLabel('Atualizações'),
+                          Material(
+                            color: palette.panel2,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              side: BorderSide(color: palette.borderStrong),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: SwitchListTile(
+                              key: const Key('settings-check-updates'),
+                              value: _config.checkUpdates,
+                              onChanged: (value) => setState(() {
+                                _config = _config.copyWith(checkUpdates: value);
+                              }),
+                              title: Text(
+                                'Verificar novas versões',
+                                style: TextStyle(
+                                  color: palette.text,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              subtitle: Text(
+                                'Consulta a última release uma vez por dia.',
+                                style: TextStyle(
+                                  color: palette.muted,
+                                  fontSize: QdType.micro,
+                                ),
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
                               ),
                             ),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                            ),
                           ),
-                        ),
-                        const SizedBox(height: 16),
-                        const _SectionLabel('Atualização dos dados'),
-                        _choiceWrap<int>(
-                          options: _refreshOptions,
-                          selected: _refreshValue,
-                          label: (value) => '$value s',
-                          keyFor: (value) => Key('settings-refresh-$value'),
-                          onSelected: (value) => setState(() {
-                            _config = _config.copyWith(refreshSeconds: value);
-                          }),
-                        ),
-                        const SizedBox(height: 16),
-                        const _SectionLabel('Tema'),
-                        _choiceWrap<String>(
-                          options: const ['dark', 'light', 'system'],
-                          selected: _themeValue,
-                          label: (value) => switch (value) {
-                            'dark' => 'Escuro',
-                            'light' => 'Claro',
-                            _ => 'Sistema',
-                          },
-                          keyFor: (value) => Key('settings-theme-$value'),
-                          onSelected: _setTheme,
-                        ),
-                        const SizedBox(height: 16),
-                        const _SectionLabel('Sistema'),
-                        Material(
-                          color: palette.panel2,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            side: BorderSide(color: palette.border),
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: SwitchListTile(
-                            key: const Key('settings-launch-at-login'),
-                            value: _config.launchAtLogin,
-                            onChanged: (value) => setState(() {
-                              _config = _config.copyWith(launchAtLogin: value);
+                          const SizedBox(height: 16),
+                          const _SectionLabel('Atualização dos dados'),
+                          _choiceWrap<int>(
+                            options: _refreshOptions,
+                            selected: _refreshValue,
+                            label: (value) => '$value s',
+                            keyFor: (value) => Key('settings-refresh-$value'),
+                            onSelected: (value) => setState(() {
+                              _config = _config.copyWith(refreshSeconds: value);
                             }),
-                            title: Text(
-                              'Iniciar com o sistema',
-                              style: TextStyle(
-                                color: palette.text,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w500,
+                          ),
+                          const SizedBox(height: 16),
+                          const _SectionLabel('Tema'),
+                          _choiceWrap<String>(
+                            options: const ['dark', 'light', 'system'],
+                            selected: _themeValue,
+                            label: (value) => switch (value) {
+                              'dark' => 'Escuro',
+                              'light' => 'Claro',
+                              _ => 'Sistema',
+                            },
+                            keyFor: (value) => Key('settings-theme-$value'),
+                            onSelected: _setTheme,
+                          ),
+                          const SizedBox(height: 16),
+                          const _SectionLabel('Sistema'),
+                          Material(
+                            color: palette.panel2,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              side: BorderSide(color: palette.borderStrong),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: SwitchListTile(
+                              key: const Key('settings-launch-at-login'),
+                              value: _config.launchAtLogin,
+                              onChanged: (value) => setState(() {
+                                _config = _config.copyWith(
+                                  launchAtLogin: value,
+                                );
+                              }),
+                              title: Text(
+                                'Iniciar com o sistema',
+                                style: TextStyle(
+                                  color: palette.text,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              subtitle: Text(
+                                'Abre direto na bandeja ao entrar no sistema.',
+                                style: TextStyle(
+                                  color: palette.muted,
+                                  fontSize: QdType.micro,
+                                ),
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
                               ),
                             ),
-                            subtitle: Text(
-                              'Abre direto na bandeja ao entrar no sistema.',
-                              style: TextStyle(
-                                color: palette.muted,
-                                fontSize: 10,
-                              ),
-                            ),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12,
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            'Nenhum token é exibido ou armazenado pelo painel. '
+                            'As preferências ficam neste computador.',
+                            style: TextStyle(
+                              color: palette.dim,
+                              fontSize: QdType.meta,
+                              height: 1.4,
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          'Nenhum token é exibido ou armazenado pelo painel. '
-                          'As preferências ficam neste computador.',
-                          style: TextStyle(
-                            color: palette.dim,
-                            fontSize: QdType.meta,
-                            height: 1.4,
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -622,7 +639,17 @@ class _SettingsSheetState extends State<SettingsSheet> {
         children: [
           TextButton(
             key: const Key('settings-cancel'),
-            onPressed: _saving ? null : _discardAndPop,
+            // Cancelar confirma como X/voltar (Ponto 18): era o único
+            // caminho de descarte sem diálogo.
+            onPressed: _saving
+                ? null
+                : () async {
+                    if (_dirty) {
+                      await _confirmDiscard();
+                    } else {
+                      await _discardAndPop();
+                    }
+                  },
             child: const Text('Cancelar'),
           ),
           const Spacer(),
@@ -708,10 +735,14 @@ class _SettingsSheetState extends State<SettingsSheet> {
   String _surfaceSummary(ProviderId provider) {
     final detection = widget.state.detectionFor(provider);
     if (detection == null || detection.surfaces.isEmpty) {
-      return 'Detectando…';
+      return widget.state.detectionError != null
+          ? 'Detecção falhou'
+          : 'Detectando…';
     }
     final installed = detection.installedSurfaces;
-    if (installed.isEmpty) return 'Não instalado';
+    // "Não detectado", não "não instalado" (Ponto 16): o tile existe p/
+    // provider ligado sem detecção — desativado aparece com o switch.
+    if (installed.isEmpty) return 'Não detectado';
     final allConnected = installed.every((s) => s.authenticated);
     if (installed.length > 1 && allConnected) {
       final labels = installed.map((s) => s.surface.label).toList();

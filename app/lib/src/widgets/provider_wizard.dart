@@ -59,10 +59,25 @@ class _ProviderWizardState extends State<_ProviderWizard> {
   bool _saving = false;
   String? _error;
 
+  /// Etapas congeladas na abertura (Ponto 16): detecção de fundo atualiza
+  /// status DENTRO de cada etapa, mas não troca a lista sob os pés do
+  /// usuário ("Etapa X de Y" não muda sozinho). O "mostrar não detectados"
+  /// explícito (_showAll) continua valendo.
+  List<ProviderId> _frozenSteps = const [];
+
+  List<ProviderId> _detectInstalled() {
+    final installed = widget.state.installedProviders.toSet();
+    return [
+      for (final provider in ProviderId.values)
+        if (installed.contains(provider)) provider,
+    ];
+  }
+
   @override
   void initState() {
     super.initState();
     widget.state.addListener(_onStateChanged);
+    _frozenSteps = _detectInstalled();
     if (!widget.firstRun) return;
     final installed = widget.state.installedProviders;
     final allAuthenticated =
@@ -74,10 +89,16 @@ class _ProviderWizardState extends State<_ProviderWizard> {
     if (allAuthenticated) _index = _steps.length;
   }
 
-  /// Detecção/refresh de fundo atualiza status e passos sem o usuário
-  /// precisar interagir para "acordar" a tela.
+  /// Detecção/refresh de fundo atualiza status sem o usuário precisar
+  /// interagir para "acordar" a tela — mas a lista de etapas só é adotada
+  /// enquanto ainda está vazia (detecção tardia da primeira abertura).
   void _onStateChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (_frozenSteps.isEmpty && !_showAll) {
+      final detected = _detectInstalled();
+      if (detected.isNotEmpty) _frozenSteps = detected;
+    }
+    setState(() {});
   }
 
   @override
@@ -87,12 +108,8 @@ class _ProviderWizardState extends State<_ProviderWizard> {
   }
 
   List<ProviderId> get _steps {
-    final installed = widget.state.installedProviders.toSet();
     if (_showAll) return ProviderId.values;
-    return [
-      for (final provider in ProviderId.values)
-        if (installed.contains(provider)) provider,
-    ];
+    return _frozenSteps;
   }
 
   int get _totalSteps => _steps.isEmpty ? 1 : _steps.length + 1;
@@ -207,6 +224,7 @@ class _ProviderWizardState extends State<_ProviderWizard> {
 
   Future<void> _close() async {
     if (_saving) return;
+    var discarded = false;
     if (_dirty) {
       final palette = QdPalette.of(context);
       final discard = await showDialog<bool>(
@@ -231,11 +249,18 @@ class _ProviderWizardState extends State<_ProviderWizard> {
         ),
       );
       if (discard != true || !mounted) return;
+      discarded = true;
     }
-    // Fechar é uma decisão: sem isso o assistente reabria em toda inicialização.
+    // "Concluir depois" honesto (Ponto 16): só marca onboardingCompleted
+    // se houver provedor ligado de verdade — rascunho quando nada foi
+    // descartado, config salva quando foi. Sem nada ligado, o assistente
+    // reabre no próximo launch em vez de sumir para sempre em silêncio.
     // Se o save falhar, avisar aqui em vez de fechar como se tivesse salvo.
     final state = widget.state;
-    if (!state.config.onboardingCompleted) {
+    final anyEnabled = discarded
+        ? ProviderId.values.any(state.config.isEnabled)
+        : ProviderId.values.any(_isEnabled);
+    if (!state.config.onboardingCompleted && anyEnabled) {
       final saved = await state.saveSettings(
         state.config.copyWith(onboardingCompleted: true),
       );
@@ -446,7 +471,7 @@ class _ProviderWizardState extends State<_ProviderWizard> {
               else
                 Text(
                   '${((_index + 1) / _totalSteps * 100).round()}%',
-                  style: TextStyle(color: palette.dim, fontSize: 9),
+                  style: TextStyle(color: palette.dim, fontSize: QdType.micro),
                 ),
             ],
           ),
@@ -500,7 +525,7 @@ class _ProviderWizardState extends State<_ProviderWizard> {
             key: const Key('wizard-next'),
             onPressed: _saving ? null : _next,
             style: FilledButton.styleFrom(
-              minimumSize: const Size(0, 38),
+              minimumSize: const Size(0, 40),
               padding: const EdgeInsets.symmetric(horizontal: 16),
               textStyle: const TextStyle(
                 fontSize: 11.5,

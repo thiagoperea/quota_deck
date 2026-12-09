@@ -66,10 +66,10 @@ class ErrorCard extends StatelessWidget {
                   TextButton.icon(
                     onPressed: onRetry,
                     icon: const Icon(Icons.refresh, size: 14),
-                    label: const Text('Tentar novamente'),
+                    label: const Text('Tentar de novo'),
                     style: TextButton.styleFrom(
                       foregroundColor: palette.red,
-                      minimumSize: const Size(0, 32),
+                      minimumSize: const Size(0, 40),
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       textStyle: const TextStyle(
                         fontSize: QdType.small,

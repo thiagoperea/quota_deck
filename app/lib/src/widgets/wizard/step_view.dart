@@ -32,6 +32,12 @@ extension _ProviderStepView on _ProviderWizardState {
                 ],
               ),
             ),
+            // Rótulo visível do switch (Ponto 16): antes só o Semantics dizia.
+            Text(
+              'No painel',
+              style: TextStyle(color: palette.muted, fontSize: QdType.micro),
+            ),
+            const SizedBox(width: 8),
             Semantics(
               label: 'Mostrar ${provider.displayName} no painel',
               toggled: enabled,
@@ -68,7 +74,10 @@ extension _ProviderStepView on _ProviderWizardState {
                 Expanded(
                   child: Text(
                     'Desativado: fica fora do painel, dos resets e do tray.',
-                    style: TextStyle(color: palette.dim, fontSize: 10),
+                    style: TextStyle(
+                      color: palette.dim,
+                      fontSize: QdType.micro,
+                    ),
                   ),
                 ),
               ],
@@ -81,7 +90,7 @@ extension _ProviderStepView on _ProviderWizardState {
         if (detection == null || detection.surfaces.isEmpty)
           Text(
             'Detecção ainda não rodou para este provedor.',
-            style: TextStyle(color: palette.dim, fontSize: 10),
+            style: TextStyle(color: palette.dim, fontSize: QdType.micro),
           )
         else
           for (final surface in detection.surfaces) ...[
@@ -120,11 +129,11 @@ extension _ProviderStepView on _ProviderWizardState {
                       ),
                     )
                   : const Icon(Icons.refresh, size: 14),
-              label: const Text('Verificar agora'),
+              label: const Text('Detectar agora'),
               style: OutlinedButton.styleFrom(
                 foregroundColor: palette.text,
-                side: BorderSide(color: palette.border),
-                minimumSize: const Size(0, 36),
+                side: BorderSide(color: palette.borderStrong),
+                minimumSize: const Size(0, 40),
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 textStyle: const TextStyle(
                   fontSize: QdType.small,
@@ -257,12 +266,18 @@ class _SurfaceRow extends StatelessWidget {
                     if (surface.version != null)
                       Text(
                         'v${surface.version}',
-                        style: TextStyle(color: palette.dim, fontSize: 9),
+                        style: TextStyle(
+                          color: palette.dim,
+                          fontSize: QdType.micro,
+                        ),
                       ),
                     if (!surface.live)
                       Text(
                         'histórico',
-                        style: TextStyle(color: palette.blue, fontSize: 9),
+                        style: TextStyle(
+                          color: palette.blue,
+                          fontSize: QdType.micro,
+                        ),
                       ),
                   ],
                 ),

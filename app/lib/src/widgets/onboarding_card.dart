@@ -71,7 +71,9 @@ class OnboardingCard extends StatelessWidget {
                     Text(
                       noProvidersEnabled
                           ? 'Ative pelo menos um provedor nas configurações para ver as quotas.'
-                          : 'O QuotaDeck lê as credenciais que já existem na sua máquina. Entre em uma das ferramentas abaixo e depois atualize.',
+                          // Sem obrigação (Ponto 16): basta a ferramenta que
+                          // você já usa — as outras são opcionais.
+                          : 'O QuotaDeck lê as credenciais que já existem na sua máquina. Entre em qualquer ferramenta que você use e depois atualize — não precisa conectar todas.',
                       style: TextStyle(
                         color: palette.muted,
                         fontSize: 11.5,
@@ -86,25 +88,21 @@ class OnboardingCard extends StatelessWidget {
           if (!noProvidersEnabled) ...[
             const SizedBox(height: 16),
             _Step(
-              number: '1',
               provider: ProviderId.opencode,
               instruction:
                   'Use o OpenCode Go uma vez para criar a credencial local.',
               command: 'opencode',
             ),
             _Step(
-              number: '2',
               provider: ProviderId.antigravity,
               instruction: 'Abra o app Antigravity e faça login; o language server local expõe a quota.',
             ),
             _Step(
-              number: '3',
               provider: ProviderId.codex,
               instruction: 'Faça login no Codex para gravar a sessão local.',
               command: 'codex',
             ),
             _Step(
-              number: '4',
               provider: ProviderId.claude,
               instruction: 'Faça login no Claude Desktop; o QuotaDeck lê a sessão do app.',
             ),
@@ -124,7 +122,10 @@ class OnboardingCard extends StatelessWidget {
                   const SizedBox(width: 7),
                   Expanded(
                     child: Text(
-                      '100% local: nenhum token ou dado de uso sai da sua máquina.',
+                      'Sem telemetria e sem servidor nosso: sua credencial é '
+                      'usada só para consultar sua quota direto no provedor '
+                      '— nada é copiado para terceiros. A checagem de '
+                      'atualização no GitHub é desligável nas configurações.',
                       style: TextStyle(
                         color: palette.muted,
                         fontSize: QdType.small,
@@ -149,11 +150,19 @@ class OnboardingCard extends StatelessWidget {
                   label: const Text('Abrir assistente'),
                 ),
               if (onRetry != null)
-                FilledButton.icon(
+                // Secundário (Ponto 16): um primário só — o assistente guia;
+                // "Tentar de novo" é o atalho pra quem já conectou.
+                OutlinedButton.icon(
                   onPressed: onRetry,
                   icon: const Icon(Icons.refresh, size: 16),
-                  label: Text(
-                    noProvidersEnabled ? 'Atualizar' : 'Verificar novamente',
+                  label: const Text('Tentar de novo'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: palette.text,
+                    side: BorderSide(color: palette.borderStrong),
+                    minimumSize: const Size(0, 44),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
                 ),
               if (onOpenSettings != null)
@@ -163,7 +172,7 @@ class OnboardingCard extends StatelessWidget {
                   label: const Text('Configurações'),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: palette.text,
-                    side: BorderSide(color: palette.border),
+                    side: BorderSide(color: palette.borderStrong),
                     minimumSize: const Size(0, 44),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
@@ -180,13 +189,11 @@ class OnboardingCard extends StatelessWidget {
 
 class _Step extends StatelessWidget {
   const _Step({
-    required this.number,
     required this.provider,
     required this.instruction,
     this.command,
   });
 
-  final String number;
   final ProviderId provider;
   final String instruction;
   final String? command;
@@ -199,25 +206,7 @@ class _Step extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 19,
-            height: 19,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: palette.panel,
-              shape: BoxShape.circle,
-              border: Border.all(color: palette.border),
-            ),
-            child: Text(
-              number,
-              style: TextStyle(
-                color: palette.muted,
-                fontSize: QdType.meta,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
+          // Sem número de ordem (Ponto 16): são opções, não um roteiro.
           ProviderAvatar(provider: provider, size: 19),
           const SizedBox(width: 8),
           Expanded(

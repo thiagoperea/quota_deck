@@ -195,11 +195,62 @@ void main() {
     expect(find.byKey(const Key('settings-provider-codex')), findsNothing);
     expect(find.byKey(const Key('settings-provider-claude')), findsNothing);
     expect(
-      find.textContaining('Não instalado:'),
+      find.textContaining('Não detectado:'),
       findsOneWidget,
-      reason: 'não detectados aparecem só como nota',
+      reason: 'não detectados aparecem só como nota (Ponto 16)',
     );
     expect(find.textContaining('conectado'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  Future<void> toggleProvider(WidgetTester tester, ProviderId provider) async {
+    final tile = find.byKey(Key('settings-provider-${provider.name}'));
+    await tester.tap(find.descendant(of: tile, matching: find.byType(Switch)));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('Cancelar com alterações pede confirmação (Ponto 18)', (
+    tester,
+  ) async {
+    final state = await _state();
+    addTearDown(state.dispose);
+    await _pumpSheet(tester, state);
+
+    await toggleProvider(tester, ProviderId.opencode);
+    await tester.tap(find.byKey(const Key('settings-cancel')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('settings-discard')), findsOneWidget);
+
+    await tester.tap(find.text('Continuar editando'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('settings-save')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('settings-cancel')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings-discard')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('settings-save')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Personalizar abre por cima e volta ao settings (Ponto 18)', (
+    tester,
+  ) async {
+    final state = await _state();
+    addTearDown(state.dispose);
+    await _pumpSheet(tester, state);
+
+    await toggleProvider(tester, ProviderId.opencode);
+    await tester.tap(find.byKey(const Key('settings-customize')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Personalizar painel'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    // Sheet de volta embaixo, rascunho (opencode desligado) preservado.
+    expect(find.byKey(const Key('settings-save')), findsOneWidget);
+    expect(find.text('Alterações não salvas'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -28,6 +28,11 @@ class CustomizePage extends StatefulWidget {
 
 class _CustomizePageState extends State<CustomizePage> {
   late AppConfig _config = widget.state.config;
+
+  /// Último estado confirmado em disco: é pra onde o _config volta quando
+  /// um save falha (rollback, Ponto 18) em vez de ficar divergente.
+  late AppConfig _savedConfig = widget.state.config;
+  int _applySeq = 0;
   Future<void> _queue = Future<void>.value();
 
   bool get _hasCustomization =>
@@ -35,31 +40,27 @@ class _CustomizePageState extends State<CustomizePage> {
 
   void _apply(AppConfig next) {
     setState(() => _config = next);
+    final seq = ++_applySeq;
     _queue = _queue.then((_) async {
       final saved = await widget.state.saveSettings(next);
-      if (saved && mounted) {
-        final messenger = ScaffoldMessenger.maybeOf(context);
-        messenger
-          ?..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text('Personalização salva.'),
-              duration: Duration(milliseconds: 1400),
-            ),
-          );
+      if (!mounted) return;
+      if (saved) {
+        _savedConfig = next;
+        return; // Sucesso silencioso: o erro é o único feedback (Ponto 18).
       }
-      if (!saved && mounted) {
-        final reason = widget.state.error ?? 'Não foi possível salvar.';
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(
-            content: Text(reason),
-            action: SnackBarAction(
-              label: 'Tentar de novo',
-              onPressed: () => _apply(_config),
-            ),
+      // Falha de um apply já superado por outro: o mais novo reporta o dele.
+      if (seq != _applySeq) return;
+      setState(() => _config = _savedConfig);
+      final reason = widget.state.error ?? 'Não foi possível salvar.';
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(reason),
+          action: SnackBarAction(
+            label: 'Tentar de novo',
+            onPressed: () => _apply(next),
           ),
-        );
-      }
+        ),
+      );
     });
   }
 
@@ -197,8 +198,10 @@ class _CustomizePageState extends State<CustomizePage> {
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                     child: Text(
-                      'Arraste para ordenar. Janelas "sob demanda" ficam atrás '
-                      'de um botão; "ocultas" continuam sendo consultadas.',
+                      'Arraste ou use as setas para ordenar. Janelas "sob demanda" ficam atrás '
+                      'de um botão e continuam contando para folga e avisos; '
+                      '"ocultas" ficam fora do painel, da folga e dos avisos '
+                      '(continuam sendo consultadas, só não contam).',
                       style: TextStyle(
                         color: palette.muted,
                         fontSize: QdType.small,
@@ -217,6 +220,8 @@ class _CustomizePageState extends State<CustomizePage> {
                         return _ProviderSection(
                           key: ValueKey(snapshot.provider.wireName),
                           index: index,
+                          total: snapshots.length,
+                          onMove: _move,
                           snapshot: snapshot,
                           config: _config,
                           onVisibility: (window, visibility) => _apply(
@@ -241,12 +246,16 @@ class _ProviderSection extends StatefulWidget {
   const _ProviderSection({
     super.key,
     required this.index,
+    required this.total,
+    required this.onMove,
     required this.snapshot,
     required this.config,
     required this.onVisibility,
   });
 
   final int index;
+  final int total;
+  final void Function(int oldIndex, int newIndex) onMove;
   final ProviderSnapshot snapshot;
   final AppConfig config;
   final void Function(QuotaWindow window, WindowVisibility visibility)
@@ -293,12 +302,16 @@ class _ProviderSectionState extends State<_ProviderSection> {
             children: [
               ReorderableDragStartListener(
                 index: widget.index,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 12, 2, 12),
-                  child: Icon(
-                    Icons.drag_indicator,
-                    size: 18,
-                    color: palette.dim,
+                child: Semantics(
+                  label:
+                      'Arrastar para reordenar ${snapshot.provider.displayName}',
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 12, 2, 12),
+                    child: Icon(
+                      Icons.drag_indicator,
+                      size: 18,
+                      color: palette.dim,
+                    ),
                   ),
                 ),
               ),
@@ -327,6 +340,34 @@ class _ProviderSectionState extends State<_ProviderSection> {
                     ),
                   ],
                 ),
+              ),
+              // Alternativa por teclado/leitor de tela ao arrastar (Ponto 7):
+              // mesmos _move do drag, desabilitados nas pontas da lista.
+              IconButton(
+                key: Key('move-up-${snapshot.provider.name}'),
+                tooltip: 'Mover ${snapshot.provider.displayName} para cima',
+                constraints: const BoxConstraints.tightFor(
+                  width: 40,
+                  height: 40,
+                ),
+                padding: EdgeInsets.zero,
+                onPressed: widget.index > 0
+                    ? () => widget.onMove(widget.index, widget.index - 1)
+                    : null,
+                icon: const Icon(Icons.arrow_upward, size: 17),
+              ),
+              IconButton(
+                key: Key('move-down-${snapshot.provider.name}'),
+                tooltip: 'Mover ${snapshot.provider.displayName} para baixo',
+                constraints: const BoxConstraints.tightFor(
+                  width: 40,
+                  height: 40,
+                ),
+                padding: EdgeInsets.zero,
+                onPressed: widget.index < widget.total - 1
+                    ? () => widget.onMove(widget.index, widget.index + 1)
+                    : null,
+                icon: const Icon(Icons.arrow_downward, size: 17),
               ),
               IconButton(
                 tooltip: _expanded ? 'Recolher janelas' : 'Editar janelas',

@@ -28,11 +28,11 @@ extension _SummaryView on _ProviderWizardState {
         : 'Falta conectar ${pending.length} '
               '${pending.length == 1 ? 'provedor' : 'provedores'}';
     final subtitle = nothingDetected
-        ? 'Abra o app ou rode o CLI de um provedor e use "Verificar de novo". '
+        ? 'Abra o app ou rode o CLI de um provedor e use "Detectar de novo". '
               'Você também pode habilitar manualmente abaixo.'
         : pending.isNotEmpty
         ? 'Os pendentes estão no topo. Abra a ferramenta, faça login e use '
-              '"Verificar de novo".'
+              '"Detectar de novo".'
         : enabled.isEmpty
         ? 'Nenhum provedor ativo. Você pode ativar depois nas configurações.'
         : '${enabled.length} de ${ProviderId.values.length} provedores '
@@ -54,6 +54,17 @@ extension _SummaryView on _ProviderWizardState {
           subtitle,
           style: TextStyle(color: palette.muted, fontSize: 11, height: 1.45),
         ),
+        if (widget.state.detectionError != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            widget.state.detectionError!,
+            style: TextStyle(
+              color: palette.red,
+              fontSize: QdType.small,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
         const SizedBox(height: 8),
         OutlinedButton.icon(
           key: const Key('wizard-redetect'),
@@ -74,11 +85,11 @@ extension _SummaryView on _ProviderWizardState {
                   ),
                 )
               : const Icon(Icons.refresh, size: 14),
-          label: const Text('Verificar de novo'),
+          label: const Text('Detectar de novo'),
           style: OutlinedButton.styleFrom(
             foregroundColor: palette.text,
-            side: BorderSide(color: palette.border),
-            minimumSize: const Size(0, 36),
+            side: BorderSide(color: palette.borderStrong),
+            minimumSize: const Size(0, 40),
             textStyle: const TextStyle(fontSize: QdType.small),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(9),

@@ -148,6 +148,27 @@ void main() {
     }
   });
 
+  test('friendlyCoreError traduz tipos crus e preserva mensagens boas', () {
+    expect(
+      friendlyCoreError(const ApiException('Configuração inválida.')),
+      'Configuração inválida.',
+    );
+
+    final fs = friendlyCoreError(
+      FileSystemException('denied', '/home/user/.codex/auth.json'),
+    );
+    expect(fs, contains('dados locais'));
+    expect(fs, isNot(contains('FileSystemException')));
+
+    final socket = friendlyCoreError(SocketException('no route'));
+    expect(socket, contains('Sem conexão'));
+    expect(socket, isNot(contains('SocketException')));
+
+    final unknown = friendlyCoreError(StateError('boom'));
+    expect(unknown, contains('Falha inesperada'));
+    expect(unknown, isNot(contains('StateError')));
+  });
+
   group('worker resiliente', workerTests);
 }
 
