@@ -82,6 +82,37 @@ void main() {
       expect(snapshot.worstUsedPercent, 62);
       expect(snapshot.worstWindow?.id, 'secondary');
     });
+
+    test('worstWindowAmong prioriza severidade sobre o uso', () {
+      QuotaWindow window(String id, double used, QuotaStatus status) =>
+          QuotaWindow(
+            id: id,
+            label: id,
+            kind: WindowKind.weekly,
+            usedPercent: used,
+            remainingPercent: 100 - used,
+            status: status,
+            source: SourceKind.api,
+          );
+
+      // limited com 20% vence warning com 90%: severidade manda.
+      expect(
+        worstWindowAmong([
+          window('warn-high', 90, QuotaStatus.warning),
+          window('limited-low', 20, QuotaStatus.limited),
+        ])?.id,
+        'limited-low',
+      );
+      // Mesma severidade: desempate pelo maior uso.
+      expect(
+        worstWindowAmong([
+          window('crit-80', 80, QuotaStatus.critical),
+          window('crit-90', 90, QuotaStatus.critical),
+        ])?.id,
+        'crit-90',
+      );
+      expect(worstWindowAmong(const []), isNull);
+    });
   });
 
   group('AppConfig', () {
@@ -294,6 +325,11 @@ void main() {
     test('relative time', () {
       final now = DateTime.utc(2026, 11, 8, 12);
       expect(relativeTime(now, now: now), 'agora');
+      // 45–59s ainda é "agora", nunca "há 0 min".
+      expect(
+        relativeTime(now.subtract(const Duration(seconds: 50)), now: now),
+        'agora',
+      );
       expect(
         relativeTime(now.add(const Duration(minutes: 30)), now: now),
         'em 30 min',
@@ -302,6 +338,20 @@ void main() {
         relativeTime(now.subtract(const Duration(hours: 2)), now: now),
         'há 2 h',
       );
+    });
+
+    test('formatWhen hoje/amanhã/data', () {
+      final now = DateTime(2026, 12, 9, 10, 0);
+      expect(formatWhen(DateTime(2026, 12, 9, 17, 34), now: now), 'hoje 17:34');
+      expect(
+        formatWhen(DateTime(2026, 12, 10, 9, 0), now: now),
+        'amanhã 09:00',
+      );
+      expect(
+        formatWhen(DateTime(2026, 12, 12, 16, 19), now: now),
+        '12/12 16:19',
+      );
+      expect(formatWhen(DateTime(2026, 12, 8, 9, 12), now: now), '08/12 09:12');
     });
   });
 
@@ -441,6 +491,34 @@ void main() {
     test('status não anuncia limite em 99,95', () {
       expect(statusForUsed(99.95), QuotaStatus.critical);
       expect(statusForUsed(100), QuotaStatus.limited);
+    });
+  });
+
+  group('HistorySummary', () {
+    test('resetsBeforeLimit sobrevive ao roundtrip (Ponto 13)', () {
+      const summary = HistorySummary(
+        provider: ProviderId.opencode,
+        windowId: 'rolling',
+        samples: [],
+        burnRatePerHour: 2,
+        resetsBeforeLimit: true,
+      );
+      final restored = HistorySummary.fromJson(
+        jsonDecode(jsonEncode(summary.toJson())) as Map<String, dynamic>,
+      );
+      expect(restored.resetsBeforeLimit, isTrue);
+      expect(restored.etaHours, isNull);
+
+      // JSON antigo (sem o campo): default false, sem quebrar.
+      final legacy = HistorySummary.fromJson({
+        'provider': 'opencode',
+        'windowId': 'rolling',
+        'samples': <dynamic>[],
+        'burnRatePerHour': 1.5,
+        'etaHours': 9,
+      });
+      expect(legacy.resetsBeforeLimit, isFalse);
+      expect(legacy.etaHours, 9);
     });
   });
 }

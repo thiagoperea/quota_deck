@@ -163,7 +163,7 @@ class AntigravityProvider implements ProviderAdapter {
     final windows = <QuotaWindow>[];
     for (final group in groups) {
       if (group is! Map) continue;
-      final groupName = group['displayName']?.toString();
+      final groupName = _displayGroupName(group['displayName']?.toString());
       final buckets = group['buckets'];
       if (buckets is! List) continue;
       for (final bucket in buckets) {
@@ -463,6 +463,13 @@ class AntigravityProvider implements ProviderAdapter {
     );
     if (httpError != null) throw httpError;
   }
+
+  /// O servidor ainda rotula o grupo como "Claude and GPT models", mas
+  /// hoje ele só tem modelos Claude (GPT-OSS saiu) — exibir o nome atual.
+  static String? _displayGroupName(String? name) => switch (name) {
+    'Claude and GPT models' => 'Claude Models',
+    _ => name,
+  };
 
   double? _remainingFraction(Map bucket) {
     dynamic value = bucket['remainingFraction'];

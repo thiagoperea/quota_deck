@@ -113,6 +113,12 @@ void main() {
     expect(snapshot.provider, ProviderId.antigravity);
     expect(snapshot.windows, hasLength(5));
     expect(snapshot.windows.first.group, 'Gemini Models');
+    // O fixture (gravado do servidor) ainda diz "Claude and GPT models";
+    // o adapter normaliza para o nome atual do grupo.
+    expect(
+      snapshot.windows.firstWhere((w) => w.id == '3p-weekly').group,
+      'Claude Models',
+    );
     expect(snapshot.windows.first.usedPercent, closeTo(4.2, 0.1));
     expect(snapshot.confidence, Confidence.high);
   });

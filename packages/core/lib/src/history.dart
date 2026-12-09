@@ -193,11 +193,17 @@ class HistoryStore {
     final lastUsed = samples.isEmpty ? 0.0 : samples.last.usedPercent;
     var eta = burn <= 0.01 ? null : (100.0 - lastUsed) / burn;
     if (eta != null && (!eta.isFinite || eta < 0)) eta = null;
+    var resetsBeforeLimit = false;
     if (eta != null && resetsAt != null) {
       final clock = (now ?? DateTime.now()).toUtc();
       final hoursToReset =
           resetsAt.toUtc().difference(clock).inSeconds / 3600.0;
-      if (hoursToReset >= 0 && eta > hoursToReset) eta = null;
+      if (hoursToReset >= 0 && eta > hoursToReset) {
+        // Não é "sem projeção": é o reset chegando antes — a UI diz isso
+        // em texto em vez de omitir o ETA em silêncio (Ponto 13).
+        eta = null;
+        resetsBeforeLimit = true;
+      }
     }
     return HistorySummary(
       provider: provider,
@@ -205,6 +211,7 @@ class HistoryStore {
       samples: samples,
       burnRatePerHour: burn,
       etaHours: eta,
+      resetsBeforeLimit: resetsBeforeLimit,
     );
   }
 

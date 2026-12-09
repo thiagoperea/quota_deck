@@ -377,9 +377,12 @@ void main() {
       );
       expect(capped.burnRatePerHour, closeTo(2, 0.2));
       expect(capped.etaHours, isNull);
+      // Ponto 13: a UI distingue "reset antes do limite" de "sem projeção".
+      expect(capped.resetsBeforeLimit, isTrue);
 
       final open = store.summary(ProviderId.opencode, 'rolling');
       expect(open.etaHours, closeTo(44, 5));
+      expect(open.resetsBeforeLimit, isFalse);
     });
 
     test('fetched_at com formato fixo ordena cronologicamente', () {

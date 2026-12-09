@@ -78,7 +78,7 @@ void main() {
         jsonEncode({
           'type': 'oauth',
           'access': 'oauth-token',
-          'metadata': {'orgID': 'wrk_123'},
+          'metadata': {'orgID': 'wrk_123', 'orgName': 'Minha Org'},
         }),
         'opencode-go',
       ],
@@ -98,6 +98,9 @@ void main() {
     );
     expect(snapshot.windows, hasLength(3));
     expect(sentHeaders?['x-opencode-org-id'], 'wrk_123');
+    // Ponto 14: orgName é nome da conta (label), não plano.
+    expect(snapshot.account.label, 'Minha Org');
+    expect(snapshot.account.plan, isNull);
   });
 
   test('detects credential', () async {

@@ -471,10 +471,39 @@ class ProviderSnapshot {
     return windows.map((w) => w.usedPercent).reduce((a, b) => a > b ? a : b);
   }
 
-  QuotaWindow? get worstWindow {
-    if (windows.isEmpty) return null;
-    return windows.reduce((a, b) => a.usedPercent >= b.usedPercent ? a : b);
+  /// Pior janela do snapshot pela regra de severidade de
+  /// [worstWindowAmong]. Para subconjuntos (visibilidade configurada),
+  /// use [worstWindowAmong] diretamente sobre o subconjunto.
+  QuotaWindow? get worstWindow => worstWindowAmong(windows);
+}
+
+/// Severidade de um status para eleger a pior janela:
+/// `limited > critical > warning > unknown > ok`.
+int quotaStatusSeverity(QuotaStatus status) => switch (status) {
+  QuotaStatus.limited => 4,
+  QuotaStatus.critical => 3,
+  QuotaStatus.warning => 2,
+  QuotaStatus.unknown => 1,
+  QuotaStatus.ok => 0,
+};
+
+/// Pior janela de [windows]: maior severidade primeiro (um `limited` com
+/// 20% de uso vence um `ok` com 62%); desempate pelo maior uso.
+QuotaWindow? worstWindowAmong(Iterable<QuotaWindow> windows) {
+  QuotaWindow? worst;
+  for (final window in windows) {
+    if (worst == null) {
+      worst = window;
+      continue;
+    }
+    final severity = quotaStatusSeverity(window.status)
+        .compareTo(quotaStatusSeverity(worst.status));
+    if (severity > 0 ||
+        (severity == 0 && window.usedPercent > worst.usedPercent)) {
+      worst = window;
+    }
   }
+  return worst;
 }
 
 class SnapshotEnvelope {
@@ -761,12 +790,18 @@ class HistorySummary {
   final double burnRatePerHour;
   final double? etaHours;
 
+  /// O ETA foi suprimido porque a janela renova antes de chegar a 100%
+  /// (Ponto 13): a UI mostra "o reset vem antes do limite" em vez de
+  /// simplesmente omitir a projeção.
+  final bool resetsBeforeLimit;
+
   const HistorySummary({
     required this.provider,
     required this.windowId,
     required this.samples,
     required this.burnRatePerHour,
     this.etaHours,
+    this.resetsBeforeLimit = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -775,6 +810,7 @@ class HistorySummary {
     'samples': samples.map((s) => s.toJson()).toList(growable: false),
     'burnRatePerHour': burnRatePerHour,
     'etaHours': etaHours,
+    'resetsBeforeLimit': resetsBeforeLimit,
   };
 
   factory HistorySummary.fromJson(Map<String, dynamic> json) => HistorySummary(
@@ -788,6 +824,7 @@ class HistorySummary {
         .toList(growable: false),
     burnRatePerHour: _asDouble(json['burnRatePerHour']),
     etaHours: json['etaHours'] == null ? null : _asDouble(json['etaHours']),
+    resetsBeforeLimit: _asBool(json['resetsBeforeLimit']),
   );
 }
 

@@ -102,6 +102,21 @@ String durationLabel(int seconds) {
   return '${seconds}s';
 }
 
+/// Quando absoluto e curto: "hoje 17:34", "amanhã 09:00" ou
+/// "12/12 16:19" — sempre no fuso local de [value].
+String formatWhen(DateTime value, {DateTime? now}) {
+  String two(int v) => v.toString().padLeft(2, '0');
+  final local = value.toLocal();
+  final reference = (now ?? DateTime.now()).toLocal();
+  final today = DateTime(reference.year, reference.month, reference.day);
+  final day = DateTime(local.year, local.month, local.day);
+  final difference = day.difference(today).inDays;
+  final time = '${two(local.hour)}:${two(local.minute)}';
+  if (difference == 0) return 'hoje $time';
+  if (difference == 1) return 'amanhã $time';
+  return '${two(local.day)}/${two(local.month)} $time';
+}
+
 String relativeTime(DateTime? value, {DateTime? now}) {
   if (value == null) return '-';
   final n = (now ?? DateTime.now()).toUtc();
@@ -118,6 +133,8 @@ String relativeTime(DateTime? value, {DateTime? now}) {
     amount = hours > 0 ? '$days d $hours h' : '$days d';
   } else if (d.inHours > 0) {
     amount = minutes > 0 ? '${d.inHours} h $minutes min' : '${d.inHours} h';
+  } else if (d.inMinutes == 0) {
+    return 'agora';
   } else {
     amount = '${d.inMinutes} min';
   }

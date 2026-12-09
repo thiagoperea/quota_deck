@@ -247,6 +247,28 @@ void main() {
     expect(result.results.first.errors.first.code, 'SCHEMA_CHANGED');
   });
 
+  test(
+    'erro desconhecido vira mensagem amigável, tipo só em details',
+    () async {
+      adapter.throwable = StateError('boom');
+      final result = await service.snapshot();
+      final error = result.results.first.errors.first;
+      expect(error.message, contains('Falha ao consultar'));
+      expect(error.message, isNot(contains('StateError')));
+      expect(error.details?['runtimeType'], 'StateError');
+    },
+  );
+
+  test('FileSystemException vira CREDENTIAL_UNREADABLE amigável', () async {
+    adapter.throwable = FileSystemException('denied', '/home/user/secret');
+    final result = await service.snapshot();
+    final error = result.results.first.errors.first;
+    expect(error.code, 'CREDENTIAL_UNREADABLE');
+    expect(error.message, contains('dados locais'));
+    expect(error.message, isNot(contains('FileSystemException')));
+    expect(error.message, isNot(contains('secret')));
+  });
+
   test('detect(force) revalida binário instalado depois da abertura', () async {
     final runner = _FlakyWhichRunner();
     final refreshable = DefaultQuotaService(

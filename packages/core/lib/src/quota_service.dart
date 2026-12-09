@@ -527,13 +527,31 @@ class DefaultQuotaService implements QuotaService {
               '(formato mudou?).',
         ),
       );
+    } on FileSystemException catch (e) {
+      return _fallbackOrError(
+        adapter.id,
+        QdeckException(
+          code: QdeckErrorCode.credentialUnreadable,
+          provider: adapter.id,
+          message:
+              'Não foi possível ler os dados locais de '
+              '${adapter.id.displayName}. Verifique a permissão dos '
+              'arquivos da ferramenta e tente novamente.',
+          details: {'runtimeType': e.runtimeType.toString()},
+        ),
+      );
     } catch (e) {
+      // Mensagem amigável na tela; o tipo da exceção fica em details
+      // (diagnóstico via doctor/log), nunca como texto ao usuário.
       return _fallbackOrError(
         adapter.id,
         QdeckException(
           code: QdeckErrorCode.unknown,
           provider: adapter.id,
-          message: 'Erro inesperado: ${e.runtimeType}',
+          message:
+              'Falha ao consultar ${adapter.id.displayName}. '
+              'Tente atualizar de novo; se persistir, rode qdeck doctor.',
+          details: {'runtimeType': e.runtimeType.toString()},
         ),
       );
     } finally {

@@ -199,8 +199,11 @@ class OpenCodeProvider implements ProviderAdapter {
     return ProviderSnapshot(
       provider: id,
       account: AccountInfo(
-        label: 'OpenCode',
-        plan: cred.plan,
+        // orgName é o nome da organização/conta, não um plano (Ponto 14):
+        // vai no label; plan fica nulo (a API não expõe plano do OpenCode).
+        label: (cred.orgName?.trim().isNotEmpty ?? false)
+            ? cred.orgName!.trim()
+            : 'OpenCode',
         maskedEmail: cred.email == null ? null : maskEmail(cred.email!),
       ),
       windows: windows,
@@ -384,7 +387,7 @@ class OpenCodeProvider implements ProviderAdapter {
           orgId: orgId,
           type: type,
           email: email,
-          plan: orgName,
+          orgName: orgName,
         ),
       );
     } on SqliteException catch (e) {
@@ -429,7 +432,6 @@ class OpenCodeProvider implements ProviderAdapter {
         orgId: null,
         type: 'account',
         email: rows.first['email']?.toString(),
-        plan: null,
       );
     } catch (_) {
       return null;
@@ -458,13 +460,15 @@ class _OpenCodeCredential {
   final String? orgId;
   final String type;
   final String? email;
-  final String? plan;
+
+  /// Nome da organização (metadata orgName) — não é plano (Ponto 14).
+  final String? orgName;
 
   const _OpenCodeCredential({
     required this.token,
     required this.orgId,
     required this.type,
     this.email,
-    this.plan,
+    this.orgName,
   });
 }
