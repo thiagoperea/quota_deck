@@ -1,3 +1,10 @@
+# 1.0.0
+
+- Erros de leitura com mensagem amigável no catch-all (tipo da exceção em `details`); `FileSystemException` vira `CREDENTIAL_UNREADABLE` sem vazar caminho.
+- Antigravity: grupo que o servidor ainda chama de "Claude and GPT models" é exibido como "Claude Models" (só tem Claude hoje).
+- OpenCode: `orgName` vira o label da conta (não mais `plan`); os números vêm da API de uso — o banco local guarda só a credencial.
+- `summary()` de histórico marca `resetsBeforeLimit` quando o reset chega antes do ETA (o ETA continua omitido).
+
 # 0.9.0
 
 - SDK mínimo sobe para Dart ^3.14.0 (alinha com Flutter 3.50.2; sem mudança de API).

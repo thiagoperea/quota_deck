@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.0.0
+
+Auditoria completa de UX/usabilidade antes da primeira versão estável: os 22 pontos do caminho 0.9.x → 1.0 foram executados, testados um a um e aprovados em uso real — uso/restante sem ambiguidade, frescor por provedor, erros que não mentem, primeira execução sem pressão e CLI em paridade com a GUI. Sem mudança de contrato nos dados locais.
+
+### Dashboard e mini
+- **"% restantes" é o número principal** e "% usado" fica sempre visível (card, mini, KPI e bandeja), com o restante derivado de `100 − usado`.
+- **Pior janela por severidade** (auth > limite > crítico > aviso) como fonte única de badge, faixa de atenção, KPI, resets e ícone da bandeja; oculta nas configurações fica fora de tudo.
+- **Frescor por provedor**: header, cards e mini mostram a idade do dado mais antigo visível quando está velho ou a leitura falhou.
+- **Resets legíveis**: formato absoluto+relativo (`hoje 18:03 · em 2 h 35 min`) sem duplicar; sem data conhecida, "renovação não informada".
+- **Faixa de atenção** ordenada por severidade, expansível pelo "+N mais", com destaque no card ao focar; botão de atualizar por provedor no card.
+- **KPI "Maior folga"** (janela menos usada) e "Próximo reset" colorido por status/urgência; ticks dos limiares nas barras ao lado do número colorido por status.
+- **Mini acionável**: auth vira botão para o dashboard, estados vazios separados (erro / nada detectado / tudo desativado) e clique em notificação abre o dashboard.
+- Painel de **Tendência removido** a pedido (o histórico continua no core e no `qdeck history`).
+
+### Telas e persistência
+- **Erros amigáveis na fonte** (core + isolate): nada de `SocketException` cru; detecção e histórico falhos aparecem na tela, painéis de auth por código de erro e log local de exceções não tratadas.
+- **Settings**: Cancelar confirma descarte (como X/voltar); "Personalizar" abre por cima da sheet sem perder o rascunho e o Salvar não sobrescreve a personalização.
+- **Personalizar**: botões sobe/desce além do arraste; autosave com rollback em falha de gravação e sucesso silencioso.
+- **Primeira execução**: onboarding sem numeração obrigatória e com um primário só; wizard com etapas congeladas e "Concluir depois" que só marca concluído com algo ligado; switch rotulado "No painel"; settings diz "Não detectado" em vez de fundir causas.
+- **Acessibilidade base**: piso de fonte 10,5px, `dim` mais fraco que `muted` no dark, alvos de texto ≥40px, semantics de badge/mini/cabeçalhos/barras e bordas interativas com contraste.
+
+### Plataforma
+- **Bandeja**: semáforo pelo conjunto de risco (ícone colorido no Windows/Linux, texto com o pior % na menu bar do macOS); mini ancorado ao ícone.
+- **Geometria persistida** por modo (dashboard/compacto) em `window.json`; mínimo do dashboard alinhado aos breakpoints (640px).
+- **Autostart honesto**: se o sistema recusar, o toggle reverte em vez de salvar sucesso falso; instalador do Windows remove a chave `Run` no uninstall.
+
+### CLI
+- **Paridade com a GUI**: ordem por `providerRank` e agrupamento de janelas, oculta fora, status em pt-BR, fonte legível com legenda e reset "não informada".
+- **Statusline** com janela curta (`OC 14%·30d`) e `~` para dado desatualizado.
+
 ## 0.9.0
 
 Migração para Flutter 3.50.2/Dart 3.14 e revisão completa de confiabilidade: cancelamento real de leituras, backoff limitado, persistência multi-processo, CLI honesta nas bordas e telas do app que não prometem o que não aconteceu. Sem mudança de contrato nos dados locais (config antiga com llowProbe/llowOAuthRefresh continua lendo; as chaves somem no próximo save).

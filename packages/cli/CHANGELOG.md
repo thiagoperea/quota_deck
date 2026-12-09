@@ -1,3 +1,9 @@
+# 1.0.0
+
+- Paridade com a GUI: ordem por `providerRank` + nome, janelas em ordem de leitura agrupadas por grupo, janela oculta nas configurações fora de `show`/`statusline`.
+- Status em pt-BR (`atenção`/`crítico`/`limite`/`sem dado`; doctor `ok`/`aviso`/`falha`), fonte legível por tipo com legenda, reset `não informada` e stale como `desatualizado`.
+- `statusline` com janela curta (`5h`/`7d`/`30d`/`créd`) e `~` para dado desatualizado.
+
 # 0.9.0
 
 - SDK mínimo sobe para Dart ^3.14.0 (alinha com Flutter 3.50.2; sem mudança de contrato).

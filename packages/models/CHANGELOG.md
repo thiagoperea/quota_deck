@@ -1,3 +1,10 @@
+# 1.0.0
+
+- `quotaStatusSeverity`/`worstWindowAmong`: pior janela por severidade (limited > critical > warning > unknown > ok), desempate pelo maior uso — fonte única de badge/KPI/bandeja no app.
+- `formatWhen`: data absoluta curta (`hoje 18:03`, `amanhã 09:00`, `13/12 21:00`) para resets.
+- `HistorySummary.resetsBeforeLimit` (default false, JSON aditivo): distingue ETA suprimido pelo reset de "sem projeção".
+- `AppPaths.windowFile`: geometria persistida da janela (`window.json`).
+
 # 0.9.0
 
 - SDK mínimo sobe para Dart ^3.14.0 (alinha com Flutter 3.50.2; sem mudança de API).
