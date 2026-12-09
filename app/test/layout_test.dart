@@ -649,6 +649,25 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('wizard-show-all')), findsOneWidget);
+    // Recolhido: não detectados fora das linhas; expandir mostra no lugar
+    // sem reiniciar o wizard (pós-P22).
+    expect(
+      find.descendant(of: wizard, matching: find.text('Antigravity')),
+      findsNothing,
+    );
+    await tester.tap(find.byKey(const Key('wizard-show-all')));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: wizard, matching: find.text('Antigravity')),
+      findsOneWidget,
+    );
+    expect(find.text('Mostrar menos'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('wizard-show-all')));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: wizard, matching: find.text('Antigravity')),
+      findsNothing,
+    );
     expect(tester.takeException(), isNull);
   });
 

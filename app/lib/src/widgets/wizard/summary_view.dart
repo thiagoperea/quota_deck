@@ -4,9 +4,10 @@ extension _SummaryView on _ProviderWizardState {
   Widget _summary(QdPalette palette) {
     final enabled = ProviderId.values.where(_isEnabled).toList(growable: false);
     final nothingDetected = _steps.isEmpty;
+    // Não detectados = fora das etapas congeladas.
     final hidden = [
       for (final provider in ProviderId.values)
-        if (!_steps.contains(provider)) provider,
+        if (!_frozenSteps.contains(provider)) provider,
     ];
     // Pendências contam só entre os provedores que ficam no painel.
     final pending = [
@@ -21,6 +22,14 @@ extension _SummaryView on _ProviderWizardState {
       for (final provider in ProviderId.values)
         if (!pending.contains(provider)) provider,
     ];
+    // Recolhido: só detectados; expandido: todos (flag própria do resumo,
+    // sem mexer nas etapas — pós-P22).
+    final visibleRows = _summaryExpanded
+        ? ordered
+        : [
+            for (final provider in ordered)
+              if (_frozenSteps.contains(provider)) provider,
+          ];
     final title = nothingDetected
         ? 'Nenhuma ferramenta detectada'
         : pending.isEmpty
@@ -97,29 +106,32 @@ extension _SummaryView on _ProviderWizardState {
           ),
         ),
         const SizedBox(height: 12),
-        for (var i = 0; i < ordered.length; i++) ...[
+        for (var i = 0; i < visibleRows.length; i++) ...[
           _SummaryRow(
-            provider: ordered[i],
-            enabled: _isEnabled(ordered[i]),
-            status: _statusFor(ordered[i]),
-            detection: widget.state.detectionFor(ordered[i]),
-            onChanged: (value) => _setEnabled(ordered[i], value),
+            provider: visibleRows[i],
+            enabled: _isEnabled(visibleRows[i]),
+            status: _statusFor(visibleRows[i]),
+            detection: widget.state.detectionFor(visibleRows[i]),
+            onChanged: (value) => _setEnabled(visibleRows[i], value),
           ),
-          if (i < ordered.length - 1) const SizedBox(height: 8),
+          if (i < visibleRows.length - 1) const SizedBox(height: 8),
         ],
         if (hidden.isNotEmpty) ...[
           const SizedBox(height: 10),
           TextButton.icon(
             key: const Key('wizard-show-all'),
-            onPressed: () => _rebuild(() {
-              _showAll = true;
-              _index = 0;
-            }),
-            icon: const Icon(Icons.search, size: 14),
+            onPressed: () =>
+                _rebuild(() => _summaryExpanded = !_summaryExpanded),
+            icon: Icon(
+              _summaryExpanded ? Icons.expand_less : Icons.expand_more,
+              size: 14,
+            ),
             label: Text(
-              'Mostrar ${hidden.length} provedor'
-              '${hidden.length == 1 ? '' : 'es'} não detectado'
-              '${hidden.length == 1 ? '' : 's'}',
+              _summaryExpanded
+                  ? 'Mostrar menos'
+                  : 'Mostrar ${hidden.length} provedor'
+                        '${hidden.length == 1 ? '' : 'es'} não detectado'
+                        '${hidden.length == 1 ? '' : 's'}',
             ),
             style: TextButton.styleFrom(
               foregroundColor: palette.muted,
@@ -221,6 +233,8 @@ class _SummaryRow extends StatelessWidget {
                       ),
                   ],
                 ),
+                // Respiro da pill (pós-P22): colada no nome, lia-se grudada.
+                const SizedBox(height: 5),
                 _StatusChip(status: status),
               ],
             ),

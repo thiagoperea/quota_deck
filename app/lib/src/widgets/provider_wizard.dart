@@ -54,14 +54,13 @@ class _ProviderWizardState extends State<_ProviderWizard> {
   late Map<String, bool> _providers = {...widget.state.config.providers};
   final Set<ProviderId> _checking = <ProviderId>{};
   int _index = 0;
-  bool _showAll = false;
+  bool _summaryExpanded = false;
   bool _saving = false;
   String? _error;
 
   /// Etapas congeladas na abertura (Ponto 16): detecção de fundo atualiza
   /// status DENTRO de cada etapa, mas não troca a lista sob os pés do
-  /// usuário ("Etapa X de Y" não muda sozinho). O "mostrar não detectados"
-  /// explícito (_showAll) continua valendo.
+  /// usuário ("Etapa X de Y" não muda sozinho).
   List<ProviderId> _frozenSteps = const [];
 
   List<ProviderId> _detectInstalled() {
@@ -93,7 +92,7 @@ class _ProviderWizardState extends State<_ProviderWizard> {
   /// enquanto ainda está vazia (detecção tardia da primeira abertura).
   void _onStateChanged() {
     if (!mounted) return;
-    if (_frozenSteps.isEmpty && !_showAll) {
+    if (_frozenSteps.isEmpty) {
       final detected = _detectInstalled();
       if (detected.isNotEmpty) _frozenSteps = detected;
     }
@@ -106,10 +105,7 @@ class _ProviderWizardState extends State<_ProviderWizard> {
     super.dispose();
   }
 
-  List<ProviderId> get _steps {
-    if (_showAll) return ProviderId.values;
-    return _frozenSteps;
-  }
+  List<ProviderId> get _steps => _frozenSteps;
 
   int get _totalSteps => _steps.isEmpty ? 1 : _steps.length + 1;
 
