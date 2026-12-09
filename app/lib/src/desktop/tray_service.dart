@@ -30,6 +30,7 @@ class TrayService with TrayListener, WindowListener {
   bool _closeHintShown = false;
   QuotaStatus? _iconStatus;
   String? _tooltip;
+  Timer? _boundsDebounce;
 
   Future<void> initialize() async {
     // O fechamento da janela nunca encerra o app: escondemos para a bandeja.
@@ -95,7 +96,9 @@ class TrayService with TrayListener, WindowListener {
           continue;
         }
         buffer.write('${formatPercent(window.usedPercent)}% (${window.label})');
-        if (snapshot.stale) buffer.write(' · desatualizado');
+        if (snapshot.stale || state.refreshFailedFor(snapshot.provider)) {
+          buffer.write(' · desatualizado');
+        }
         if (hasAuthError(snapshot)) buffer.write(' · login');
       }
     }
@@ -128,21 +131,19 @@ class TrayService with TrayListener, WindowListener {
   };
 
   Future<void> _updateIcon(List<ProviderSnapshot> snapshots) async {
-    if (Platform.isMacOS) return;
-    var status = QuotaStatus.ok;
-    for (final snapshot in snapshots) {
-      for (final window in state.windowsFor(snapshot)) {
-        if (window.status == QuotaStatus.limited ||
-            window.status == QuotaStatus.critical) {
-          status = QuotaStatus.critical;
-          break;
-        }
-        if (window.status == QuotaStatus.warning) {
-          status = QuotaStatus.warning;
-        }
-      }
-      if (status == QuotaStatus.critical) break;
+    // Fonte única (Ponto 17): severidade sobre o conjunto de risco — a
+    // mesma do badge/tooltip. Antes: windowsFor (só sempre-visíveis) no
+    // ícone e risco no tooltip, divergentes.
+    final worst = worstTrayStatus(
+      snapshots,
+      (snapshot) => state.riskWindowsFor(snapshot),
+      authOf: hasAuthError,
+    );
+    if (Platform.isMacOS) {
+      await _updateMacTitle(worst);
+      return;
     }
+    final status = worst.status;
     if (status == _iconStatus) return;
     final asset = switch (status) {
       QuotaStatus.critical ||
@@ -156,15 +157,27 @@ class TrayService with TrayListener, WindowListener {
     } catch (_) {}
   }
 
-  QuotaWindow? _worstWindow(ProviderSnapshot snapshot) {
-    QuotaWindow? worst;
-    for (final window in state.windowsFor(snapshot)) {
-      if (worst == null || window.usedPercent > worst.usedPercent) {
-        worst = window;
-      }
-    }
-    return worst;
+  String? _macTitle;
+
+  /// macOS: o ícone template não muda de cor — o status vai como texto ao
+  /// lado dele na menu bar (pior % quando não-ok; "login" se só auth).
+  Future<void> _updateMacTitle(
+    ({QuotaStatus status, double? usedPercent}) worst,
+  ) async {
+    final title = worst.status == QuotaStatus.ok
+        ? ''
+        : worst.usedPercent != null
+        ? '${formatPercent(worst.usedPercent!)}%'
+        : 'login';
+    if (title == _macTitle) return;
+    try {
+      await trayManager.setTitle(title);
+      _macTitle = title;
+    } catch (_) {}
   }
+
+  QuotaWindow? _worstWindow(ProviderSnapshot snapshot) =>
+      worstWindowAmong(state.riskWindowsFor(snapshot));
 
   void _onState() {
     unawaited(_updateTooltip());
@@ -215,7 +228,23 @@ class TrayService with TrayListener, WindowListener {
   // Minimizada conta como oculta: polling lento e notificações ativas.
   @override
   void onWindowMinimize() {
+    unawaited(captureWindowBounds(state));
     state.setWindowActive(false);
+  }
+
+  // Geometria por modo (Ponto 20): resize/move salvam com debounce — o
+  // capture ignora o mini (popover não persiste).
+  @override
+  void onWindowResized() => _scheduleBoundsSave();
+
+  @override
+  void onWindowMoved() => _scheduleBoundsSave();
+
+  void _scheduleBoundsSave() {
+    _boundsDebounce?.cancel();
+    _boundsDebounce = Timer(const Duration(milliseconds: 300), () {
+      unawaited(captureWindowBounds(state));
+    });
   }
 
   @override
@@ -314,8 +343,9 @@ class TrayService with TrayListener, WindowListener {
   }
 
   Future<void> _hideWithHint() async {
+    await captureWindowBounds(state);
     final context = rootNavigatorKey.currentContext;
-    if (!_closeHintShown && context != null) {
+    if (!_closeHintShown && context != null && context.mounted) {
       _closeHintShown = true;
       try {
         await showDialog<void>(
@@ -343,6 +373,7 @@ class TrayService with TrayListener, WindowListener {
   Future<void> _quit() async {
     if (_quitting) return;
     _quitting = true;
+    await captureWindowBounds(state);
     await windowManager.setPreventClose(false);
     state.removeListener(_onState);
     await state.shutdown();
@@ -355,6 +386,7 @@ class TrayService with TrayListener, WindowListener {
 
   void dispose() {
     if (!_initialized) return;
+    _boundsDebounce?.cancel();
     state.removeListener(_onState);
     windowManager.removeListener(this);
     if (_trayReady) {
@@ -363,4 +395,33 @@ class TrayService with TrayListener, WindowListener {
     }
     _initialized = false;
   }
+}
+
+/// Pior status pro ícone/título da bandeja (Ponto 17): severidade sobre o
+/// conjunto de risco de cada snapshot; auth conta como warning no piso.
+/// `usedPercent` é o maior uso entre as piores janelas (p/ o título macOS).
+({QuotaStatus status, double? usedPercent}) worstTrayStatus(
+  List<ProviderSnapshot> snapshots,
+  List<QuotaWindow> Function(ProviderSnapshot) riskWindowsOf, {
+  required bool Function(ProviderSnapshot) authOf,
+}) {
+  var status = QuotaStatus.ok;
+  double? worstUsed;
+  for (final snapshot in snapshots) {
+    final worst = worstWindowAmong(riskWindowsOf(snapshot));
+    if (worst != null) {
+      if (quotaStatusSeverity(worst.status) > quotaStatusSeverity(status)) {
+        status = worst.status;
+      }
+      if (worstUsed == null || worst.usedPercent > worstUsed) {
+        worstUsed = worst.usedPercent;
+      }
+    }
+    if (authOf(snapshot) &&
+        quotaStatusSeverity(status) <
+            quotaStatusSeverity(QuotaStatus.warning)) {
+      status = QuotaStatus.warning;
+    }
+  }
+  return (status: status, usedPercent: worstUsed);
 }

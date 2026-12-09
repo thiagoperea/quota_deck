@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show Offset, Rect, Size;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quota_deck/src/desktop/single_instance.dart';
@@ -153,5 +154,50 @@ void main() {
       mainWindowRestoreFor(miniMode: false, visible: false),
       MainWindowRestore.openCompact,
     );
+  });
+
+  test('tap de notificação vai sempre p/ o dashboard (Ponto 11)', () {
+    // Dashboard já visível: só traz para frente (sem redimensionar).
+    expect(
+      notificationTapFor(miniMode: false, visible: true),
+      NotificationTapAction.raise,
+    );
+    // Mini visível ou janela oculta: abre o dashboard, não o mini.
+    expect(
+      notificationTapFor(miniMode: true, visible: true),
+      NotificationTapAction.openDashboard,
+    );
+    expect(
+      notificationTapFor(miniMode: false, visible: false),
+      NotificationTapAction.openDashboard,
+    );
+  });
+
+  test('mini ancora no ícone da bandeja (Ponto 17)', () {
+    const window = Size(380, 500);
+    // macOS: tray no topo (menu bar) → mini logo abaixo, borda direita
+    // alinhada à do ícone.
+    final below = miniPositionNearTray(
+      trayBounds: const Rect.fromLTWH(1400, 4, 24, 24),
+      windowSize: window,
+      workArea: const Rect.fromLTWH(0, 0, 1512, 950),
+    );
+    expect(below, const Offset(1044, 34));
+
+    // Tray embaixo (taskbar): mini acima do ícone.
+    final above = miniPositionNearTray(
+      trayBounds: const Rect.fromLTWH(1800, 1050, 24, 24),
+      windowSize: window,
+      workArea: const Rect.fromLTWH(0, 0, 1920, 1080),
+    );
+    expect(above, const Offset(1444, 544));
+
+    // Tray colado na borda direita: x clampado dentro da área útil.
+    final clamped = miniPositionNearTray(
+      trayBounds: const Rect.fromLTWH(1490, 4, 24, 24),
+      windowSize: window,
+      workArea: const Rect.fromLTWH(0, 0, 1512, 950),
+    );
+    expect(clamped.dx, 1512 - 380);
   });
 }

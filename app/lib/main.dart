@@ -18,6 +18,7 @@ import 'src/desktop/startup_args.dart';
 import 'src/desktop/startup_service.dart';
 import 'src/desktop/tray_service.dart';
 import 'src/desktop/update_service.dart';
+import 'src/desktop/window_bounds.dart';
 import 'src/desktop/window_mode.dart';
 import 'src/state/app_state.dart';
 
@@ -26,17 +27,45 @@ void main(List<String> args) {
   // quem os escute: sem zona, viram exceção não tratada do isolate.
   runZonedGuarded(
     () => _main(args),
-    (error, stack) => debugPrint('Erro não tratado: $error\n$stack'),
+    (error, stack) =>
+        unawaited(_appendErrorLog('Erro não tratado:', error, stack)),
   );
+}
+
+File? _errorLogFile;
+
+/// Grava erro não tratado no log local (sem telemetria): em release,
+/// `debugPrint` some — sem isto a falha é invisível para diagnóstico.
+Future<void> _appendErrorLog(
+  String label,
+  Object error,
+  StackTrace stack,
+) async {
+  debugPrint('$label $error\n$stack');
+  try {
+    final file = _errorLogFile ??= AppPaths.forPlatform().logFile;
+    await file.writeAsString(
+      '${DateTime.now().toUtc().toIso8601String()} $label $error\n$stack\n\n',
+      mode: FileMode.append,
+    );
+  } catch (_) {
+    // Log de erro nunca pode derrubar o app.
+  }
 }
 
 void _installErrorHandlers() {
   FlutterError.onError = (details) {
     FlutterError.presentError(details);
-    debugPrint('Erro Flutter: ${details.exceptionAsString()}');
+    unawaited(
+      _appendErrorLog(
+        'Erro Flutter:',
+        details.exception,
+        details.stack ?? StackTrace.current,
+      ),
+    );
   };
   PlatformDispatcher.instance.onError = (error, stack) {
-    debugPrint('Erro não tratado (plataforma): $error\n$stack');
+    unawaited(_appendErrorLog('Erro não tratado (plataforma):', error, stack));
     return true;
   };
 }
@@ -79,8 +108,12 @@ Future<void> _main(List<String> args) async {
   final paths = AppPaths.forPlatform();
   final notifications = LocalNotificationService();
   await notifications.initialize();
+  // Geometria por modo (Ponto 20): carrega antes do primeiro show.
+  final windowBoundsStore = WindowBoundsStore(paths.windowFile);
+  await windowBoundsStore.load();
   final state = AppState(
     api,
+    windowBoundsStore: windowBoundsStore,
     onLaunchAtLoginChanged: StartupService.setEnabled,
     isLaunchAtLoginEnabled: StartupService.isEnabled,
     notifier: notifications,
@@ -95,14 +128,21 @@ Future<void> _main(List<String> args) async {
   );
   stateRef = state;
   notifications.onTap = () async {
-    // Não encolhe o dashboard aberto: só abre o mini se a janela estiver oculta.
-    if (await windowManager.isVisible()) {
-      state.setWindowActive(true);
-      await windowManager.show();
-      await windowManager.focus();
-      return;
+    // Ponto 11: tap vai sempre p/ o dashboard (contexto + renovação de
+    // login vivem lá); o mini era um beco sem saída. Se o dashboard já
+    // está visível, só traz para frente — não redimensiona nem recentraliza.
+    var visible = false;
+    try {
+      visible = await windowManager.isVisible();
+    } catch (_) {}
+    switch (notificationTapFor(miniMode: state.miniMode, visible: visible)) {
+      case NotificationTapAction.raise:
+        state.setWindowActive(true);
+        await windowManager.show();
+        await windowManager.focus();
+      case NotificationTapAction.openDashboard:
+        await openDashboardWindow(state);
     }
-    await openMiniWindow(state);
   };
 
   final tray = TrayService(state);
@@ -139,6 +179,13 @@ Future<void> _main(List<String> args) async {
         return;
       }
       await windowManager.show();
+      // Restaura a geometria compacta da última sessão (Ponto 20), se houver.
+      final saved = state.savedWindowBounds(WindowLayoutMode.compact);
+      if (saved != null) {
+        await windowManager.setSize(saved.size);
+        await windowManager.setPosition(saved.position);
+        await ensureWindowOnScreen();
+      }
       await windowManager.focus();
     },
   );

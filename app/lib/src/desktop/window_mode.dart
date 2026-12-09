@@ -1,12 +1,16 @@
 // ignore_for_file: deprecated_member_use
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:nativeapi/nativeapi.dart' as nativeapi;
 import 'package:nativeapi_flutter/nativeapi_flutter.dart'
     show PointToOffset, RectangleToRect, NativeSizeToSize;
+import 'package:tray_manager/legacy.dart' show trayManager;
 import 'package:window_manager/legacy.dart';
 
 import '../state/app_state.dart';
+import 'window_bounds.dart';
 
 /// Tamanhos da janela única do app.
 const miniWindowSize = Size(380, 500);
@@ -14,13 +18,46 @@ const dashboardWindowSize = Size(1100, 800);
 const compactWindowSize = Size(420, 760);
 
 const _compactMinSize = Size(320, 400);
-const _dashboardMinSize = Size(900, 600);
+
+/// Mínimo do dashboard alinhado aos breakpoints (Ponto 20): acima do
+/// compacto (600) e abaixo do painel lateral (760) — janela válida em
+/// qualquer faixa, sem brigar com o clamp à área útil em telas pequenas.
+const _dashboardMinSize = Size(640, 560);
 
 /// Canto da janela mini na área útil do monitor do cursor.
 const _miniAlignment = Alignment(0.985, 0.985);
 
+/// Salva a geometria corrente no modo vigente (Ponto 20) antes de trocar
+/// de tamanho — sem isto, dashboard→mini apagaria o tamanho do dashboard.
+/// No mini (popover) não há o que persistir.
+Future<void> captureWindowBounds(AppState state) async {
+  if (state.miniMode) return;
+  try {
+    final bounds = await windowManager.getBounds();
+    await state.persistWindowBounds(state.windowLayoutMode, bounds);
+  } catch (_) {}
+}
+
+/// Restaura a geometria salva do modo (clampada à tela atual) ou cai pro
+/// tamanho padrão centralizado da primeira vez.
+Future<void> _restoreOrFit(
+  AppState state,
+  WindowLayoutMode mode,
+  Size fallback,
+) async {
+  final saved = state.savedWindowBounds(mode);
+  if (saved != null) {
+    await windowManager.setSize(saved.size);
+    await windowManager.setPosition(saved.position);
+    await ensureWindowOnScreen();
+  } else {
+    await _fitWindow(fallback);
+  }
+}
+
 /// Popover pequeno aberto pelo clique no ícone da bandeja.
 Future<void> openMiniWindow(AppState state) async {
+  await captureWindowBounds(state);
   state.setMiniMode(true);
   state.setWindowActive(true);
   await _lockToMiniSize();
@@ -47,10 +84,12 @@ Future<void> _unlockSize(Size minimum) async {
 
 /// Janela completa, com todos os cards, histórico e resets.
 Future<void> openDashboardWindow(AppState state) async {
+  await captureWindowBounds(state);
+  state.windowLayoutMode = WindowLayoutMode.dashboard;
   state.setMiniMode(false);
   state.setWindowActive(true);
   await _unlockSize(_dashboardMinSize);
-  await _fitWindow(dashboardWindowSize);
+  await _restoreOrFit(state, WindowLayoutMode.dashboard, dashboardWindowSize);
   await _raise();
 }
 
@@ -69,10 +108,12 @@ Future<void> _raise() async {
 
 /// Layout compacto de 420px (usado em telas pequenas e no primeiro start).
 Future<void> openCompactWindow(AppState state) async {
+  await captureWindowBounds(state);
+  state.windowLayoutMode = WindowLayoutMode.compact;
   state.setMiniMode(false);
   state.setWindowActive(true);
   await _unlockSize(_compactMinSize);
-  await _fitWindow(compactWindowSize);
+  await _restoreOrFit(state, WindowLayoutMode.compact, compactWindowSize);
   await _raise();
 }
 
@@ -93,6 +134,20 @@ MainWindowRestore mainWindowRestoreFor({
 }) => !miniMode && visible
     ? MainWindowRestore.raise
     : MainWindowRestore.openCompact;
+
+/// O que fazer ao clicar numa notificação (Ponto 11): o destino é sempre o
+/// dashboard — onde vivem contexto (reset/KPI) e o fluxo de renovar login.
+/// O mini fica como popover rápido da bandeja.
+enum NotificationTapAction { raise, openDashboard }
+
+/// Decisão pura (testável) para tap em notificação: só reutiliza a janela
+/// quando ela já é o dashboard visível; mini ou oculta abre o dashboard.
+NotificationTapAction notificationTapFor({
+  required bool miniMode,
+  required bool visible,
+}) => !miniMode && visible
+    ? NotificationTapAction.raise
+    : NotificationTapAction.openDashboard;
 
 /// Segunda execução do app pediu foco. Passa pelo mesmo caminho do menu da
 /// bandeja: `setWindowActive(true)` e saída do modo mini/travas de tamanho.
@@ -117,13 +172,60 @@ Future<void> hideToTray(AppState state) async {
   await windowManager.hide();
 }
 
-/// Posiciona o mini no canto da bandeja.
+/// Posição do mini junto ao ícone da bandeja (Ponto 17): decisão pura —
+/// tray no topo da área útil (menu bar do macOS) → mini logo abaixo dele,
+/// alinhado à borda direita do ícone; tray embaixo (taskbar) → acima.
+/// Sempre clampado dentro da área útil.
+Offset miniPositionNearTray({
+  required Rect trayBounds,
+  required Size windowSize,
+  required Rect workArea,
+}) {
+  final maxX = math.max(workArea.left, workArea.right - windowSize.width);
+  final maxY = math.max(workArea.top, workArea.bottom - windowSize.height);
+  final x = (trayBounds.right - windowSize.width).clamp(workArea.left, maxX);
+  final below = trayBounds.center.dy < workArea.center.dy;
+  final y =
+      (below ? trayBounds.bottom + 6 : trayBounds.top - windowSize.height - 6)
+          .clamp(workArea.top, maxY);
+  return Offset(x, y);
+}
+
+/// Bounds do ícone da bandeja, se a plataforma expuser (try/catch: método
+/// pode não existir ou a bandeja não ter subido).
+Future<Rect?> _trayBounds() async {
+  try {
+    final bounds = await trayManager.getBounds();
+    if (bounds == null || bounds.width <= 0 || bounds.height <= 0) return null;
+    return bounds;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Posiciona o mini junto ao ícone da bandeja; sem bounds legíveis, cai
+/// para o canto inferior direito da área útil (comportamento anterior).
 ///
 /// `calcWindowPosition` devolve coordenadas inválidas quando o plugin de
 /// displays ainda não respondeu (área útil 0x0), o que jogava a janela para
 /// fora da tela. Aqui validamos o resultado e caímos no centro como último
 /// recurso.
 Future<void> _placeMini() async {
+  final tray = await _trayBounds();
+  if (tray != null) {
+    final workArea = await _workAreaAt(tray.center);
+    if (workArea != null) {
+      await windowManager.setPosition(
+        miniPositionNearTray(
+          trayBounds: tray,
+          windowSize: miniWindowSize,
+          workArea: workArea,
+        ),
+      );
+      await ensureWindowOnScreen();
+      return;
+    }
+  }
   final position = await _miniPosition(miniWindowSize);
   if (position != null) {
     await windowManager.setPosition(position);
@@ -131,6 +233,22 @@ Future<void> _placeMini() async {
   }
   await windowManager.center();
   await ensureWindowOnScreen();
+}
+
+/// Área útil retangular do monitor que contém [point] (o do tray), se houver.
+Future<Rect?> _workAreaAt(Offset point) async {
+  try {
+    final manager = nativeapi.DisplayManager.instance;
+    final displays = manager.getAll();
+    for (final display in displays) {
+      final bounds = display.position.toOffset() & display.size.toSize();
+      if (bounds.contains(point)) return _workArea(display);
+    }
+    final primary = manager.getPrimary();
+    return primary == null ? null : _workArea(primary);
+  } catch (_) {
+    return null;
+  }
 }
 
 Future<Offset?> _miniPosition(Size windowSize) async {
