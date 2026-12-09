@@ -664,6 +664,12 @@ void main() {
     expect(find.byKey(const Key('provider-wizard')), findsOneWidget);
     // Etapa do OpenCode já conectado: sem passo a passo de login (pós-P22).
     expect(find.text('COMO CONECTAR'), findsNothing);
+    // Coluna do detalhe alinhada entre Desktop/CLI (rótulo de largura fixa).
+    final desktopReason = tester.getTopLeft(
+      find.text('Superfície sintética para testes de UI.'),
+    );
+    final cliReason = tester.getTopLeft(find.text('CLI sintética.'));
+    expect(cliReason.dx, closeTo(desktopReason.dx, 0.5));
 
     await tester.tap(find.byKey(const Key('wizard-next')));
     await tester.pumpAndSettle();

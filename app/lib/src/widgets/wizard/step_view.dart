@@ -251,22 +251,29 @@ class _SurfaceRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Texto simples no mesmo tamanho do estado (pós-P22): o pill do
-          // SurfaceChip picotava a hierarquia de labels da etapa.
-          Semantics(
-            label:
-                'Superfície ${surface.surface.label}, '
-                '${surface.authenticated
-                    ? 'conectada'
-                    : surface.installed
-                    ? 'login necessário'
-                    : 'ausente'}',
-            excludeSemantics: true,
-            child: Text(
-              surface.surface.label,
-              style: TextStyle(
-                color: color,
-                fontSize: QdType.meta,
-                fontWeight: FontWeight.w600,
+          // SurfaceChip picotava a hierarquia de labels da etapa. Largura
+          // fixa: sem ela, "Desktop" e "CLI" quebravam a coluna do detalhe
+          // em x diferentes (desalinhado, apontado pelo usuário no teste).
+          SizedBox(
+            width: 68,
+            child: Semantics(
+              label:
+                  'Superfície ${surface.surface.label}, '
+                  '${surface.authenticated
+                      ? 'conectada'
+                      : surface.installed
+                      ? 'login necessário'
+                      : 'ausente'}',
+              excludeSemantics: true,
+              child: Text(
+                surface.surface.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: color,
+                  fontSize: QdType.meta,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ),
