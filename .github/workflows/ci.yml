@@ -335,7 +335,9 @@ jobs:
           cp artifacts/quota_deck-windows-installer/*.exe release/
           cp artifacts/quota_deck-linux/*.tar.gz release/
           # Lista explícita: `*` incluiria o próprio SHA256SUMS num rerun.
-          (cd release && sha256sum quota_deck-*-windows.zip quota_deck-*-setup.exe quota_deck-*-linux.tar.gz > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS && cat SHA256SUMS)
+          # (O tarball Linux chama-se quota_deck-linux.tar.gz, sem versão —
+          # o glob anterior `quota_deck-*-linux.tar.gz` não casava com ele.)
+          (cd release && sha256sum quota_deck-*-windows.zip quota_deck-*-setup.exe quota_deck-linux.tar.gz > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS && cat SHA256SUMS)
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           name: QuotaDeck ${{ github.ref_name }}
