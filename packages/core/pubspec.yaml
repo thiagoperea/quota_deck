@@ -10,7 +10,7 @@ dependencies:
   quota_deck_models:
     path: ../models
   http: ^1.5.0
-  sqlite3: ^3.0.0
+  sqlite3: ^3.9.3
   path: ^1.9.1
   cryptography: ^2.9.0
   ffi: ^2.2.0
