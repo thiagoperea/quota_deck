@@ -1,3 +1,7 @@
+# 1.1.1
+
+- Versão alinhada com o app (sem mudanças próprias).
+
 # 1.1.0
 
 - Antigravity: com o app desktop fechado ou ausente, a quota é lida por `agy -p /usage` (agy 1.1.12+).

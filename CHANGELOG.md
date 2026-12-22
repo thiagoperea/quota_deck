@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.1
+
+- **Android**: novo visual do app e do widget (tema claro/escuro, ícone, logos dos provedores e horário da coleta).
+
 ## 1.1.0
 
 - **Antigravity pela CLI**: com o app desktop fechado ou ausente, a quota é lida por `agy -p /usage` (agy 1.1.12+). Proposta de @MatheusSsMeireles (#5).

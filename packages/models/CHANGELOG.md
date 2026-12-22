@@ -1,3 +1,7 @@
+# 1.1.1
+
+- Versão alinhada com o app (sem mudanças próprias).
+
 # 1.1.0
 
 - DTOs do resumo remoto de quotas (ver no celular).
