@@ -1,5 +1,9 @@
 # Changelog
 
+## Não lançado
+
+- **Antigravity pela CLI**: com o app desktop fechado ou ausente, a quota é lida por `agy -p /usage` (agy 1.1.12+). Proposta de @MatheusSsMeireles (#5).
+
 ## 1.0.0
 
 Auditoria completa de UX/usabilidade antes da primeira versão estável: os 22 pontos do caminho 0.9.x → 1.0 foram executados, testados um a um e aprovados em uso real — uso/restante sem ambiguidade, frescor por provedor, erros que não mentem, primeira execução sem pressão e CLI em paridade com a GUI. Sem mudança de contrato nos dados locais.

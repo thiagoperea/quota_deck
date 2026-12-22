@@ -95,7 +95,7 @@ class OnboardingCard extends StatelessWidget {
             ),
             _Step(
               provider: ProviderId.antigravity,
-              instruction: 'Abra o app Antigravity e faça login; o language server local expõe a quota.',
+              instruction: 'Abra o app Antigravity (ou rode agy no terminal) e faça login.',
             ),
             _Step(
               provider: ProviderId.codex,

@@ -7,8 +7,10 @@
 ---
 
 > **Implementado hoje:** RPC local `RetrieveUserQuotaSummary` usando o hub
-> (`~/.gemini/antigravity/daemon/hub_*.json`, porta + CSRF). O statusline
-> oficial e o fallback OAuth direto são pesquisa/roadmap, não código.
+> (`~/.gemini/antigravity/daemon/hub_*.json`, porta + CSRF) enquanto o app está
+> aberto; com o app fechado ou ausente, `agy -p /usage --output-format json`
+> (exige `agy` 1.1.12+; antes disso o `/usage` viraria prompt e gastaria quota).
+> O payload de statusline e o fallback OAuth direto são pesquisa, não código.
 
 ## 1. Arquitetura do Antigravity
 
@@ -72,7 +74,7 @@ Exemplo:
 | 2 | RPC local do `language_server`/hub | app/IDE aberto; tempo real | baixo/médio |
 | 3 | Endpoint `daily-cloudcode-pa` com OAuth | app fechado; fallback explícito | alto (ToS + fragilidade) |
 
-**Decisão do QuotaDeck:** usar 1 quando disponível, 2 como padrão no desktop, 3 apenas com flag explícita.
+**Decisão do QuotaDeck:** usar 2 com o app aberto (não cria processo), 1 com o app fechado. A 3 não está implementada.
 
 ### 2.1 Statusline oficial (fonte de menor risco)
 

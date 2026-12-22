@@ -22,6 +22,7 @@ abstract class ProcessRunner {
     List<String> args, {
     Map<String, String>? environment,
     Duration timeout = const Duration(seconds: 10),
+    String? workingDirectory,
   });
 
   Future<ProcessSession> start(
@@ -88,11 +89,13 @@ class DartProcessRunner implements ProcessRunner {
     List<String> args, {
     Map<String, String>? environment,
     Duration timeout = const Duration(seconds: 10),
+    String? workingDirectory,
   }) async {
     final process = await Process.start(
       executable,
       args,
       environment: environment,
+      workingDirectory: workingDirectory,
       runInShell: false,
     );
     ownChildPids.add(process.pid);

@@ -28,14 +28,15 @@ _ProviderGuide _guideFor(ProviderId provider) => switch (provider) {
   ),
   ProviderId.antigravity => const _ProviderGuide(
     summary:
-        'Converte o RPC local do Antigravity (language_server) em janelas de '
-        'quota para Gemini e Claude.',
+        'Lê a quota de Gemini e Claude pelo RPC local do app Antigravity ou, '
+        'com o app fechado, pela CLI (agy).',
+    command: 'agy',
     steps: [
-      'Abra o app Antigravity e faça login.',
-      'Mantenha o Antigravity aberto: o QuotaDeck lê o RPC em 127.0.0.1.',
-      'Sem dados? Feche e abra o Antigravity para reiniciar o language_server.',
+      'Desktop: abra o app Antigravity e faça login.',
+      'CLI: rode agy no terminal e faça login.',
+      'Sem dados com o app aberto? Feche e abra o Antigravity.',
     ],
-    hint: 'Só existe superfície desktop.',
+    hint: 'O app aberto tem prioridade; a CLI cobre o app fechado.',
   ),
   ProviderId.codex => const _ProviderGuide(
     summary:

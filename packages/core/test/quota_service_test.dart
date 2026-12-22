@@ -21,6 +21,7 @@ class _FlakyWhichRunner implements ProcessRunner {
     List<String> args, {
     Map<String, String>? environment,
     Duration timeout = const Duration(seconds: 10),
+    String? workingDirectory,
   }) async {
     if (executable == 'which' || executable == 'where') {
       if (!installed) {

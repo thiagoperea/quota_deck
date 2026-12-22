@@ -11,7 +11,8 @@ Future<void> _showAuthInstructions(
     ProviderId.opencode => 'opencode',
     ProviderId.codex => 'codex',
     ProviderId.claude => 'claude',
-    ProviderId.antigravity => null,
+    ProviderId.antigravity =>
+      snapshot.surface == ProviderSurface.cli ? 'agy' : null,
   };
   final desktopHistory =
       provider == ProviderId.claude &&
