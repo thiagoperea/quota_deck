@@ -1,3 +1,8 @@
+# 1.1.0
+
+- Antigravity: com o app desktop fechado ou ausente, a quota é lida por `agy -p /usage` (agy 1.1.12+).
+- Envio remoto: codec cifrado e publicador do resumo de quotas para o app Android.
+
 # 1.0.0
 
 - Erros de leitura com mensagem amigável no catch-all (tipo da exceção em `details`); `FileSystemException` vira `CREDENTIAL_UNREADABLE` sem vazar caminho.

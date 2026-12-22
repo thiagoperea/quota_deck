@@ -1,3 +1,7 @@
+# 1.1.0
+
+- Versão alinhada com o app; recompilado com a leitura do Antigravity pela CLI.
+
 # 1.0.0
 
 - Paridade com a GUI: ordem por `providerRank` + nome, janelas em ordem de leitura agrupadas por grupo, janela oculta nas configurações fora de `show`/`statusline`.
