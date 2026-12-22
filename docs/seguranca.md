@@ -38,6 +38,7 @@ Tudo o que sai da máquina, sem exceção:
 | `chatgpt.com/backend-api/wham/usage` (Codex) | Token da sua sessão Codex (leitura de quota) | idem |
 | `opencode.ai/zen/go/v1/usage` (OpenCode) | Chave da sua conta OpenCode Go (leitura de quota) | idem |
 | `127.0.0.1:<porta>` (Antigravity) | Nada sai da máquina: RPC no loopback para o daemon local | manter o app Antigravity aberto |
+| `agy -p /usage` (CLI do Antigravity, só com o app fechado) | O QuotaDeck não lê credencial: a própria CLI usa o login dela e faz a consulta | não instalar a CLI, ou manter o app aberto |
 | `api.github.com/repos/thiagoperea/quota_deck/releases/latest` | GET sem credencial e sem dado de uso | Configurações → "Verificar novas versões" (desligável; padrão: 1×/dia) |
 
 Não há analytics, crash reporting nem servidor próprio: nada disso

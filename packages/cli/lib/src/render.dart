@@ -356,6 +356,7 @@ String _friendlySnapshotSource(ProviderSnapshot snapshot) {
     'codex-app-server' => 'app-server do Codex',
     'codex-wham-usage' => 'API de uso do Codex',
     'antigravity-language-server' => 'RPC local do Antigravity',
+    'antigravity-cli' => 'CLI do Antigravity',
     _ => snapshot.source,
   };
 }

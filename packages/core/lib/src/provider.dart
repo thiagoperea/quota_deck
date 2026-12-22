@@ -112,6 +112,12 @@ abstract final class StepTimeouts {
   /// Resposta do `codex app-server`.
   static const appServer = Duration(seconds: 4);
 
+  /// `agy --version`.
+  static const cliVersion = Duration(seconds: 3);
+
+  /// `agy -p /usage` (cerca de 3 s; folga para a partida a frio).
+  static const cliUsage = Duration(seconds: 15);
+
   /// `detect()` de um adapter; passou disso, a detecção fica "indefinida".
   static const detect = Duration(seconds: 8);
 }

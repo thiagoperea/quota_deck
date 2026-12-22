@@ -22,6 +22,7 @@ class FakeProcessRunner implements ProcessRunner {
     List<String> args, {
     Map<String, String>? environment,
     Duration timeout = const Duration(seconds: 10),
+    String? workingDirectory,
   }) async {
     return results[_key(executable, args)] ??
         const ProcessResultData(exitCode: 1, stdout: '', stderr: 'not found');
@@ -58,6 +59,7 @@ class ScriptedProcessRunner implements ProcessRunner {
     List<String> args, {
     Map<String, String>? environment,
     Duration timeout = const Duration(seconds: 10),
+    String? workingDirectory,
   }) async {
     calls.add('$executable ${args.join(' ')}'.trim());
     timeouts.add(timeout);
