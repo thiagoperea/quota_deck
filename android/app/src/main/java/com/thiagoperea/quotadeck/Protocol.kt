@@ -55,6 +55,7 @@ data class Provider(
     val stale: Boolean,
     val errorCode: String?,
     val windows: List<Window>,
+    val collectedAt: Instant? = null,
 )
 
 data class Snapshot(val generatedAt: Instant, val providers: List<Provider>)
@@ -92,6 +93,7 @@ private fun parseSnapshot(json: JSONObject): Snapshot {
                         resetsAt = window.textOrNull("r")?.let(Instant::parse),
                     )
                 },
+                collectedAt = provider.textOrNull("at")?.let(Instant::parse),
             )
         },
     )

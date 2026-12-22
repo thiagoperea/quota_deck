@@ -27,6 +27,26 @@ class SummaryTest {
     }
 
     @Test
+    fun badgeFollowsTheWorstRunningWindowAndTheError() {
+        fun of(used: Double, code: String? = null) =
+            status(Provider("claude", false, code, listOf(window("5 horas", used, null))), now)
+        assertEquals(Status.OK, of(79.9))
+        assertEquals(Status.WARNING, of(80.0))
+        assertEquals(Status.CRITICAL, of(97.0))
+        assertEquals(Status.LIMITED, of(100.0))
+        assertEquals(Status.LOGIN, of(10.0, "AUTH_EXPIRED"))
+        assertEquals(Status.ERROR, of(10.0, "NETWORK"))
+    }
+
+    @Test
+    fun remainingNeverRoundsUp() {
+        assertEquals("65,4%", remaining(34.6, 1))
+        assertEquals("65%", remaining(34.6, 0))
+        assertEquals("0%", remaining(99.95, 0))
+        assertEquals("100%", remaining(0.0, 1))
+    }
+
+    @Test
     fun hasNoWindowWhenEverythingExpired() {
         assertNull(summary(window("vencida", 99.0, "2026-12-22T11:00:00Z")))
     }

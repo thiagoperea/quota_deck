@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Traçado do ícone do desktop (app_icon.ico), em coordenadas do original de 1024 px. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.0703125" android:scaleY="0.0703125" android:translateX="18" android:translateY="18">
+        <path android:fillColor="#FFFFFF" android:pathData="M256.5,749.4A349.2,349.2 0 0 1 763.5,269.0L704.3,323.5A268.8,268.8 0 0 0 315.2,694.5Z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M773.5,279.9A349.2,349.2 0 0 1 857.0,460.3L777.2,470.2A268.8,268.8 0 0 0 714.3,334.4Z" />
+        <path android:fillColor="#66FFFFFF" android:pathData="M858.9,475.0A349.2,349.2 0 0 1 766.1,749.8L707.4,694.8A268.8,268.8 0 0 0 779.1,484.9Z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M533,474.3Q614,420 698.3,371.7C702.5,369.5 706,373.5 704,377.3Q632,444 555.7,504A44,44 0,0 0,533 474.3Z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M474.2,515.2a37.8,37.8 0,1 0,75.6 0a37.8,37.8 0,1 0,-75.6 0Z" />
+    </group>
+</vector>

@@ -20,7 +20,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) pendingCode = intent?.dataString
+        if (savedInstanceState == null) pendingCode = intent?.pairingCode()
         val repository = Repository(applicationContext)
         setContent {
             QuotaDeckApp(
@@ -35,8 +35,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.dataString?.let { pendingCode = it }
+        intent.pairingCode()?.let { pendingCode = it }
     }
+
+    // O toque no widget também chega com um endereço (`glance-action:`).
+    private fun Intent.pairingCode() = dataString?.takeIf { data?.scheme == "quotadeck" }
 
     private fun scan() {
         scanError = null

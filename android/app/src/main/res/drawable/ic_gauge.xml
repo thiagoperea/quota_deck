@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- O ícone do desktop inteiro, para usar dentro do app e no widget. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="64dp" android:height="64dp"
+    android:viewportWidth="1024" android:viewportHeight="1024">
+    <path android:pathData="M228,0H796A228,228 0,0 1,1024 228V796A228,228 0,0 1,796 1024H228A228,228 0,0 1,0 796V228A228,228 0,0 1,228 0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="0" android:endY="1024">
+                <item android:offset="0" android:color="#171E27" />
+                <item android:offset="0.25" android:color="#13191F" />
+                <item android:offset="0.6" android:color="#0F1319" />
+                <item android:offset="1" android:color="#0C1016" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#3ADF9C" android:pathData="M256.5,749.4A349.2,349.2 0 0 1 763.5,269.0L704.3,323.5A268.8,268.8 0 0 0 315.2,694.5Z" />
+    <path android:fillColor="#FAC64C" android:pathData="M773.5,279.9A349.2,349.2 0 0 1 857.0,460.3L777.2,470.2A268.8,268.8 0 0 0 714.3,334.4Z" />
+    <path android:fillColor="#262E36" android:pathData="M858.9,475.0A349.2,349.2 0 0 1 766.1,749.8L707.4,694.8A268.8,268.8 0 0 0 779.1,484.9Z" />
+    <path android:fillColor="#EEF1F4" android:pathData="M533,474.3Q614,420 698.3,371.7C702.5,369.5 706,373.5 704,377.3Q632,444 555.7,504A44,44 0,0 0,533 474.3Z" />
+    <path android:fillColor="#EEF1F4" android:pathData="M474.2,515.2a37.8,37.8 0,1 0,75.6 0a37.8,37.8 0,1 0,-75.6 0Z" />
+</vector>
