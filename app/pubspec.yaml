@@ -25,7 +25,7 @@ dependencies:
   nativeapi_flutter: ^0.6.3
   local_notifier: ^0.1.6
   cupertino_ui: ^1.1.8
-  material_ui: ^1.13.0
+  material_ui: ^1.14.0
   qr: ^4.0.1
 dev_dependencies:
   flutter_test:
