@@ -1,3 +1,7 @@
+# 1.1.0
+
+- DTOs do resumo remoto de quotas (ver no celular).
+
 # 1.0.0
 
 - `quotaStatusSeverity`/`worstWindowAmong`: pior janela por severidade (limited > critical > warning > unknown > ok), desempate pelo maior uso — fonte única de badge/KPI/bandeja no app.

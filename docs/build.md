@@ -136,16 +136,16 @@ Saídas:
 - Windows: `build/windows/x64/runner/Release/`
 - Linux: `build/linux/x64/release/bundle/`
 
-O CI em `.github/workflows/ci.yml` gera os três artifacts. Em tag `v*`, o job
-`release` publica só Windows (zip e instalador) e Linux, junto de um
-`SHA256SUMS`; o macOS não entra (sem notarização) e uma falha de `build-macos`
-não bloqueia a publicação.
+O CI em `.github/workflows/ci.yml` testa e compila Windows e Linux. Em tag
+`v*`, o job `release` publica Windows (zip e instalador), Linux e o APK
+Android, junto de um `SHA256SUMS`. O macOS não passa pelo CI: o teste e o
+build são manuais, numa máquina Mac.
 
 ### Auto-retry de infraestrutura
 
 `.github/workflows/auto-retry.yml` observa o fim de cada run do `ci`. Se o run
 falhou **sem nenhuma falha real** — só com job cancelado que não chegou a
-executar step (capacidade de runner macOS arm64, por exemplo) — ele reexecuta
+executar step (falta de capacidade de runner, por exemplo) — ele reexecuta
 os jobs que falharam, uma única vez.
 
 - Debounce padrão de **30 min** antes de reexecutar; ajuste com a variable

@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, ubuntu-24.04, windows-2025]
+        os: [ubuntu-24.04, windows-2025]
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -223,30 +223,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  build-macos:
-    name: build macOS .app
-    if: github.event_name != 'pull_request'
-    needs: [test, verify]
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-      - run: (cd app && flutter pub get --enforce-lockfile && flutter build macos --release)
-      - name: Package .app
-        run: |
-          ditto -c -k --sequesterRsrc --keepParent \
-            app/build/macos/Build/Products/Release/quota_deck.app \
-            quota_deck-macos.zip
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: quota_deck-macos
-          path: quota_deck-macos.zip
-          retention-days: 7
-
   build-windows:
     name: build Windows .exe
     if: github.event_name != 'pull_request'
@@ -357,9 +333,9 @@ jobs:
   release:
     name: release ${{ github.ref_name }}
     if: startsWith(github.ref, 'refs/tags/v')
-    # Só o que vira asset: Windows e Linux. O macOS não entra (sem
-    # notarização o release não leva binário), então uma falha de build-macos
-    # não bloqueia a publicação. `verify` já garantiu tag x versão.
+    # Só o que vira asset: Windows, Linux e Android. O macOS é compilado à
+    # mão (sem notarização o release não leva binário). `verify` já garantiu
+    # tag x versão.
     needs: [verify, build-windows, build-linux, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -418,5 +394,5 @@ jobs:
           name: QuotaDeck ${{ github.ref_name }}
           body_path: release-notes.md
           # macOS fica de fora: sem notarização o Gatekeeper bloqueia o app
-          # baixado. O build continua no CI como artefato para os mantenedores.
+          # baixado. Quem usa compila localmente.
           files: release/*

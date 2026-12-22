@@ -1,6 +1,6 @@
 # Changelog
 
-## Não lançado
+## 1.1.0
 
 - **Antigravity pela CLI**: com o app desktop fechado ou ausente, a quota é lida por `agy -p /usage` (agy 1.1.12+). Proposta de @MatheusSsMeireles (#5).
 
