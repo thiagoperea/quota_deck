@@ -74,7 +74,7 @@ a última mensagem ao abrir e a cada 15 min. Protocolo e regras em
 | Provider | Fonte principal | Fallback |
 |---|---|---|
 | OpenCode | `GET /zen/go/v1/usage` + SQLite `credential` | cache |
-| Antigravity | RPC local `RetrieveUserQuotaSummary` | cache |
+| Antigravity | RPC local `RetrieveUserQuotaSummary` | CLI `agy -p /usage` (app fechado), cache |
 | Codex | `codex app-server` → `account/rateLimits/read` | `wham/usage` |
 | Claude Code | `GET /api/oauth/usage` + Keychain/arquivo | cache |
 

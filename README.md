@@ -7,7 +7,7 @@ App de bandeja (Windows, macOS e Linux) + CLI (`qdeck`) pra parar de tomar block
 
 A ideia é simples: não tem login, não tem proxy e não gasta token fazendo teste. Ele lê as credenciais que já estão na máquina, consulta cada provedor direto (sem intermediário nem telemetria; o envio opcional para o [celular](#no-celular-android) é a exceção; detalhes em [`docs/seguranca.md`](docs/seguranca.md)) e junta as janelas de 5h, semanais e mensais num painel só — te avisa quando passa de um limite configurável e mostra uma estimativa de quando vai zerar.
 
-> **Não oficial:** sem afiliação com OpenCode, Anthropic, OpenAI ou Google. O QuotaDeck usa endpoints/RPC internos que podem mudar sem aviso — pode quebrar e o uso é por sua conta e risco (ver [`docs/seguranca.md`](docs/seguranca.md)). O Antigravity exige o app dele aberto para expor a quota.
+> **Não oficial:** sem afiliação com OpenCode, Anthropic, OpenAI ou Google. O QuotaDeck usa endpoints/RPC internos que podem mudar sem aviso — pode quebrar e o uso é por sua conta e risco (ver [`docs/seguranca.md`](docs/seguranca.md)). O Antigravity precisa do app aberto ou da CLI `agy` (1.1.12+) logada para expor a quota.
 
 > Por enquanto ele monitora esses quatro, mas se quiserem adicionar novos providers podem ficar à vontade pra colaborar!
 

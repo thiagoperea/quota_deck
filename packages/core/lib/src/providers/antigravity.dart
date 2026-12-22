@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,6 +9,7 @@ import 'package:quota_deck_models/quota_deck_models.dart';
 
 import '../errors.dart';
 import '../paths.dart';
+import '../process_runner.dart';
 import '../provider.dart';
 
 class AntigravityProvider implements ProviderAdapter {
@@ -48,6 +50,19 @@ class AntigravityProvider implements ProviderAdapter {
           : 'Abra o Antigravity, faça login e mantenha o app aberto.',
     );
 
+    final cli = await _findCli(ctx);
+    // O login da CLI só é conhecido ao consultar; `detect()` não a executa.
+    final cliSurface = SurfaceState(
+      surface: ProviderSurface.cli,
+      installed: cli != null,
+      authenticated: cli != null,
+      live: true,
+      location: cli == null ? null : AppPaths.maskPath(cli, env: ctx.env),
+      reason: cli == null
+          ? 'CLI do Antigravity (agy) não encontrada.'
+          : 'CLI do Antigravity (agy) detectada.',
+    );
+
     if (hub == null) {
       return DetectionResult.fromSurfaces(
         provider: id,
@@ -58,6 +73,7 @@ class AntigravityProvider implements ProviderAdapter {
                 ? 'Antigravity instalado, sem daemon/hub ativo.'
                 : 'Antigravity não encontrado.',
           ),
+          cliSurface,
         ],
       );
     }
@@ -71,6 +87,7 @@ class AntigravityProvider implements ProviderAdapter {
             location: AppPaths.maskPath(hub.path, env: ctx.env),
             reason: 'hub do Antigravity ilegível.',
           ),
+          cliSurface,
         ],
       );
     }
@@ -85,6 +102,7 @@ class AntigravityProvider implements ProviderAdapter {
               ? 'language_server/hub ativo.'
               : 'Antigravity não está em execução (pid ${meta.pid}).',
         ),
+        cliSurface,
       ],
     );
   }
@@ -92,6 +110,12 @@ class AntigravityProvider implements ProviderAdapter {
   @override
   Future<ProviderSnapshot> read(ProviderContext ctx) async {
     final hub = await _findHub(ctx);
+    final running = hub == null ? null : _readHub(hub);
+    // App fechado (ou não instalado): a CLI responde a mesma quota.
+    if (running == null || !await _pidAlive(ctx, running.pid)) {
+      final cli = await _findCli(ctx);
+      if (cli != null) return _readCli(ctx, cli);
+    }
     if (hub == null) {
       final installed =
           await ctx.discovery.isRunning(const [
@@ -160,6 +184,22 @@ class AntigravityProvider implements ProviderAdapter {
       );
     }
 
+    return _snapshot(
+      ctx,
+      groups,
+      sourceKind: SourceKind.rpc,
+      source: 'antigravity-language-server',
+      surface: ProviderSurface.desktop,
+    );
+  }
+
+  ProviderSnapshot _snapshot(
+    ProviderContext ctx,
+    List<dynamic> groups, {
+    required SourceKind sourceKind,
+    required String source,
+    required ProviderSurface surface,
+  }) {
     final windows = <QuotaWindow>[];
     for (final group in groups) {
       if (group is! Map) continue;
@@ -189,7 +229,7 @@ class AntigravityProvider implements ProviderAdapter {
           remainingPercent: clampPercent(remaining * 100.0),
           resetsAt: parseDate(bucket['resetTime']),
           status: statusForUsed(used),
-          source: SourceKind.rpc,
+          source: sourceKind,
         );
         windows.add(quota);
       }
@@ -208,24 +248,179 @@ class AntigravityProvider implements ProviderAdapter {
       provider: id,
       account: const AccountInfo(label: 'Antigravity'),
       windows: windows,
-      source: 'antigravity-language-server',
-      sourceId: 'antigravity-language-server',
-      surface: ProviderSurface.desktop,
+      source: source,
+      sourceId: source,
+      surface: surface,
       fetchedAt: ctx.now(),
       confidence: Confidence.high,
+    );
+  }
+
+  /// Versão mínima em que o modo print responde comandos de leitura como
+  /// `/usage` sozinho. Antes disso o texto vira prompt e gasta quota.
+  static const _minCliVersion = [1, 1, 12];
+
+  /// Caminho da instalação oficial primeiro; depois o PATH.
+  Future<String?> _findCli(ProviderContext ctx) async {
+    final home = ctx.env['HOME'] ?? ctx.env['USERPROFILE'] ?? '';
+    final localAppData = ctx.env['LOCALAPPDATA'] ?? '';
+    final candidates = <String>[
+      if (localAppData.isNotEmpty)
+        p.join(localAppData, 'agy', 'bin', 'agy.exe'),
+      if (home.isNotEmpty) p.join(home, '.local', 'bin', 'agy'),
+      if (home.isNotEmpty) p.join(home, '.gemini', 'bin', 'agy'),
+    ];
+    for (final candidate in candidates) {
+      if (File(candidate).existsSync()) return candidate;
+    }
+    return ctx.discovery.which('agy');
+  }
+
+  Future<String?> _cliVersion(ProviderContext ctx, String binary) async {
+    try {
+      final result = await ctx.process.run(binary, const [
+        '--version',
+      ], timeout: ctx.stepTimeout(StepTimeouts.cliVersion));
+      if (!result.ok) return null;
+      return RegExp(r'\d+\.\d+\.\d+').firstMatch(result.stdout)?.group(0);
+    } on TimeoutException {
+      return null;
+    } on ProcessException {
+      return null;
+    }
+  }
+
+  static bool _supportsUsage(String version) {
+    final parts = version.split('.').map(int.parse).toList();
+    for (var i = 0; i < _minCliVersion.length; i++) {
+      if (parts[i] != _minCliVersion[i]) return parts[i] > _minCliVersion[i];
+    }
+    return true;
+  }
+
+  /// A saída da CLI nunca entra em mensagem de erro (pode conter a conta).
+  Future<ProviderSnapshot> _readCli(ProviderContext ctx, String binary) async {
+    QdeckException error(QdeckErrorCode code, String message) =>
+        QdeckException(code: code, provider: id, message: message);
+
+    final version = await _cliVersion(ctx, binary);
+    ctx.cancellation.throwIfCancelled();
+    if (version == null || !_supportsUsage(version)) {
+      throw error(
+        QdeckErrorCode.providerNotRunning,
+        'CLI do Antigravity sem suporte a /usage (mínimo '
+        '${_minCliVersion.join('.')}). Atualize o agy ou abra o Antigravity.',
+      );
+    }
+
+    // Diretório próprio, para a CLI não adotar o diretório herdado como
+    // workspace.
+    await ctx.paths.dataDir.create(recursive: true);
+    final ProcessResultData result;
+    try {
+      result = await ctx.process.run(
+        binary,
+        const ['-p', '/usage', '--output-format', 'json'],
+        timeout: ctx.stepTimeout(StepTimeouts.cliUsage),
+        workingDirectory: ctx.paths.dataDir.path,
+      );
+    } on ProcessException {
+      throw error(
+        QdeckErrorCode.unknown,
+        'Não foi possível executar a CLI do Antigravity.',
+      );
+    }
+    ctx.cancellation.throwIfCancelled();
+
+    if (!result.ok) {
+      final output = '${result.stdout}\n${result.stderr}'.toLowerCase();
+      if (RegExp(r'log ?in|sign ?in|unauthenticated|auth').hasMatch(output)) {
+        throw error(
+          QdeckErrorCode.authExpired,
+          'CLI do Antigravity sem login. Rode agy no terminal e faça login.',
+        );
+      }
+      throw error(
+        QdeckErrorCode.network,
+        'CLI do Antigravity falhou (código ${result.exitCode}).',
+      );
+    }
+
+    Object? decoded;
+    try {
+      decoded = jsonDecode(result.stdout);
+    } on FormatException {
+      decoded = null;
+    }
+    final command = decoded is Map ? decoded['command'] : null;
+    final data = command is Map ? command['data'] : null;
+    final groups = data is Map ? data['groups'] : null;
+    // `num_turns` acima de zero significa que o /usage foi ao modelo.
+    if (decoded is! Map || decoded['num_turns'] != 0 || groups is! List) {
+      throw error(
+        QdeckErrorCode.schemaChanged,
+        'Resposta inesperada da CLI do Antigravity.',
+      );
+    }
+
+    // Mesma forma do RPC, para os ids (e o histórico) não mudarem.
+    return _snapshot(
+      ctx,
+      [
+        for (final group in groups.whereType<Map>())
+          {
+            'displayName': group['name'],
+            'buckets': [
+              if (group['buckets'] is List)
+                for (final bucket
+                    in (group['buckets'] as List).whereType<Map>())
+                  {
+                    'bucketId': bucket['id'],
+                    'displayName': bucket['name'],
+                    'window': bucket['window'],
+                    'remainingFraction': bucket['remaining_fraction'],
+                    'resetTime': bucket['reset_time'],
+                    'disabled': bucket['disabled'],
+                  },
+            ],
+          },
+      ],
+      sourceKind: SourceKind.cli,
+      source: 'antigravity-cli',
+      surface: ProviderSurface.cli,
     );
   }
 
   @override
   Future<List<DoctorCheck>> doctor(ProviderContext ctx) async {
     final checks = <DoctorCheck>[];
+    final cli = await _findCli(ctx);
+    final version = cli == null ? null : await _cliVersion(ctx, cli);
+    final usable = version != null && _supportsUsage(version);
+    checks.add(
+      DoctorCheck(
+        provider: id,
+        id: 'cli',
+        label: 'CLI do Antigravity',
+        status: usable ? DoctorStatus.ok : DoctorStatus.warn,
+        message: cli == null
+            ? 'agy não encontrado.'
+            : usable
+            ? 'agy $version.'
+            : 'agy sem suporte a /usage; atualize.',
+      ),
+    );
     final hub = await _findHub(ctx);
     checks.add(
       DoctorCheck(
         provider: id,
         id: 'hub',
         label: 'Daemon do Antigravity',
-        status: hub == null ? DoctorStatus.fail : DoctorStatus.ok,
+        status: hub != null
+            ? DoctorStatus.ok
+            : usable
+            ? DoctorStatus.warn
+            : DoctorStatus.fail,
         message: hub == null
             ? 'hub_*.json não encontrado.'
             : 'Encontrado em ${AppPaths.maskPath(hub.path, env: ctx.env)}',

@@ -2,6 +2,8 @@
 
 ## Não lançado
 
+- **Antigravity pela CLI**: com o app desktop fechado ou ausente, a quota é lida por `agy -p /usage` (agy 1.1.12+). Proposta de @MatheusSsMeireles (#5).
+
 ### Ver no celular
 - App Android (`android/`) com lista e widget, atualizado a cada 15 min.
 - Desktop: **Configurações → Ver no celular** envia um resumo cifrado das quotas por um relay, pareado por QR code. Desligado por padrão.

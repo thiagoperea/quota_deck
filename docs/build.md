@@ -71,10 +71,11 @@ O CI só anexa o APK ao release quando há chave nos secrets. Crie a chave uma v
 e **guarde uma cópia fora do repositório**: sem ela não dá para atualizar quem já
 instalou.
 
-```bash
-keytool -genkeypair -v -keystore quotadeck.jks -alias quotadeck \
-  -keyalg RSA -keysize 4096 -validity 10000
-base64 -w0 quotadeck.jks   # valor de ANDROID_KEYSTORE_BASE64
+No Windows, o script cria a chave em `~/quotadeck-release.jks` e cadastra os
+secrets (requer `gh` autenticado):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tool/android_signing.ps1
 ```
 
 Secrets do repositório: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
