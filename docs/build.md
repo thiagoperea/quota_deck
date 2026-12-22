@@ -53,6 +53,36 @@ Tarefa desconhecida retorna **exit 64** (antes saía 0). `setup` avisa quando fa
 pré-requisito de build (Xcode/CocoaPods no macOS, cmake/ninja/pkg-config no Linux)
 sem falhar.
 
+## Android
+
+Requer JDK 21 (o do Android Studio serve) e o Android SDK. A plataforma 37.2 é
+baixada pelo Gradle se as licenças estiverem aceitas.
+
+```bash
+cd android
+./gradlew :app:testDebugUnitTest :app:assembleDebug
+```
+
+A versão vem de `app/pubspec.yaml`.
+
+### Assinatura do release
+
+O CI só anexa o APK ao release quando há chave nos secrets. Crie a chave uma vez
+e **guarde uma cópia fora do repositório**: sem ela não dá para atualizar quem já
+instalou.
+
+No Windows, o script cria a chave em `~/quotadeck-release.jks` e cadastra os
+secrets (requer `gh` autenticado):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tool/android_signing.ps1
+```
+
+Secrets do repositório: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Antes da primeira release com APK,
+faça a [verificação de desenvolvedor](https://developer.android.com/developer-verification)
+com o pacote `com.thiagoperea.quotadeck` e essa chave.
+
 ## Limpeza
 
 ```bash

@@ -5,7 +5,7 @@
 
 App de bandeja (Windows, macOS e Linux) + CLI (`qdeck`) pra parar de tomar block surpresa de rate limit alternando entre **OpenCode**, **Antigravity**, **Codex** e **Claude**.
 
-A ideia é simples: não tem login, não tem proxy e não gasta token fazendo teste. Ele lê as credenciais que já estão na máquina, consulta cada provedor direto (sem intermediário nem telemetria; detalhes em [`docs/seguranca.md`](docs/seguranca.md)) e junta as janelas de 5h, semanais e mensais num painel só — te avisa quando passa de um limite configurável e mostra uma estimativa de quando vai zerar.
+A ideia é simples: não tem login, não tem proxy e não gasta token fazendo teste. Ele lê as credenciais que já estão na máquina, consulta cada provedor direto (sem intermediário nem telemetria; o envio opcional para o [celular](#no-celular-android) é a exceção; detalhes em [`docs/seguranca.md`](docs/seguranca.md)) e junta as janelas de 5h, semanais e mensais num painel só — te avisa quando passa de um limite configurável e mostra uma estimativa de quando vai zerar.
 
 > **Não oficial:** sem afiliação com OpenCode, Anthropic, OpenAI ou Google. O QuotaDeck usa endpoints/RPC internos que podem mudar sem aviso — pode quebrar e o uso é por sua conta e risco (ver [`docs/seguranca.md`](docs/seguranca.md)). O Antigravity precisa do app aberto ou da CLI `agy` (1.1.12+) logada para expor a quota.
 
@@ -65,6 +65,19 @@ O shim é criado em `~/.pub-cache/bin` — coloque esse diretório no `PATH`.
 Se já existir um `qdeck` de outra instalação, confira com `which qdeck` e
 `qdeck version` (o binário precisa reportar a versão do `packages/cli/pubspec.yaml`).
 
+## No celular (Android)
+
+Dá para ver as quotas no celular, inclusive longe do PC, com lista e widget:
+
+1. No computador, abra **Configurações → Ver no celular** e ligue o envio.
+2. No app Android, toque em **Ler QR code**.
+
+O recurso vem desligado. O PC envia percentuais e horários de reset **cifrados**
+para um relay ([`quotadeck.duckdns.org`](docs/seguranca.md#ver-no-celular)); a
+chave fica só no PC e no celular. Com o PC desligado, o app mostra a última
+leitura e avisa a idade dela. Android 8 ou mais novo, com Google Play Services
+para ler o QR code.
+
 ## Instalar
 
 Baixe o asset do seu sistema na [release mais recente](https://github.com/thiagoperea/quota_deck/releases). A mesma release traz o `SHA256SUMS`: verifique o download antes de rodar (comando junto de cada sistema abaixo). Por enquanto não há assinatura Authenticode nem notarização — o que esperar de cada sistema está logo abaixo (e em [`SECURITY.md`](SECURITY.md)).
@@ -119,7 +132,7 @@ flutter run -d windows    # ou -d macos / -d linux
 
 Resumo rápido (o detalhe completo está em [`docs/seguranca.md`](docs/seguranca.md)):
 
-- **Nada sai da máquina**, exceto as consultas de quota que cada provedor recebe usando a sua própria credencial local — sem telemetria, sem servidor nosso, sem cópia pra terceiros.
+- **Nada sai da máquina**, exceto as consultas de quota que cada provedor recebe usando a sua própria credencial local — sem telemetria e sem cópia pra terceiros. A única exceção é opcional: com **Ver no celular** ligado, um resumo cifrado das quotas passa pelo nosso relay.
 - A **checagem de nova versão** consulta o GitHub; dá pra desligar em Configurações.
 - Tudo fica na pasta de dados do sistema — macOS: `~/Library/Application Support/QuotaDeck/` · Windows: `%APPDATA%\QuotaDeck\` · Linux: `~/.local/share/quota-deck/`:
   - `config.json` — suas configurações (provedores, limiares, visibilidade);

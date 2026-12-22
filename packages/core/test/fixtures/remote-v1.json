@@ -1,0 +1,40 @@
+{
+  "note": "Vetor do protocolo v1 com chave de teste; não é segredo.",
+  "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "message": "AAECAwQFBgcICQoLWIneG8XlwhuNS-oE8KK7LZdSeH5o6J0qDmx-U2p6LOCxB2M1vaV7xp92kktkoQGdCuarq2df2cen-MyiuuQQ7FY5hzOGHVRUT_5mewYNqhS4SuBWy85qLC0bFN9wNg771LQ2Pa8_J3BMl-o_6OhQ7r9_hpAEweu5i373fi3A9gY6bwjpyGMVNeNHLjaP2URTVUBusnUWWVU4HxDGz_XAKQwUBrUGg_igH4-zpAB_xYWu0RZHiYT5Lf4xzZKT4XBeIBFHhebgCD3thp6QwjrzE37RU4OXXISSgz0crblO71p3ULeu5iBvChzIXgbWnh1jrG5IgVy4",
+  "payload": {
+    "v": 1,
+    "at": "2026-12-22T12:56:00Z",
+    "providers": [
+      {
+        "p": "antigravity",
+        "at": "2026-12-22T12:55:58Z",
+        "s": false,
+        "e": null,
+        "w": [
+          {
+            "l": "5 horas",
+            "g": "Gemini Models",
+            "k": "session",
+            "u": 1.5,
+            "r": "2026-12-22T17:00:00Z"
+          },
+          {
+            "l": "Semanal (7d)",
+            "g": "Gemini Models",
+            "k": "weekly",
+            "u": 86,
+            "r": null
+          }
+        ]
+      },
+      {
+        "p": "claude",
+        "at": "2026-12-22T12:55:59Z",
+        "s": true,
+        "e": "RATE_LIMITED",
+        "w": []
+      }
+    ]
+  }
+}

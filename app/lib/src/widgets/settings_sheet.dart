@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:quota_deck_models/quota_deck_models.dart';
 
 import '../screens/customize_page.dart';
+import '../screens/remote_page.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 import 'provider_wizard.dart';
@@ -339,6 +340,54 @@ class _SettingsSheetState extends State<SettingsSheet> {
                               },
                             ),
                           ),
+                          if (widget.state.remote != null) ...[
+                            const SizedBox(height: 16),
+                            const _SectionLabel('Celular'),
+                            Material(
+                              color: palette.panel2,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                side: BorderSide(color: palette.borderStrong),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: ListTile(
+                                key: const Key('settings-remote'),
+                                leading: Icon(
+                                  Icons.smartphone,
+                                  size: 18,
+                                  color: palette.muted,
+                                ),
+                                title: Text(
+                                  'Ver no celular',
+                                  style: TextStyle(
+                                    color: palette.text,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  widget.state.remote!.enabled
+                                      ? 'Ligado'
+                                      : 'Desligado',
+                                  style: TextStyle(
+                                    color: palette.muted,
+                                    fontSize: QdType.micro,
+                                  ),
+                                ),
+                                trailing: Icon(
+                                  Icons.chevron_right,
+                                  size: 18,
+                                  color: palette.dim,
+                                ),
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                onTap: () => unawaited(
+                                  showRemotePage(context, widget.state),
+                                ),
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 16),
                           const _SectionLabel('Notificações'),
                           Material(

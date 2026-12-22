@@ -12,3 +12,5 @@ export 'src/providers/claude.dart';
 export 'src/providers/codex.dart';
 export 'src/providers/opencode.dart';
 export 'src/quota_service.dart';
+export 'src/remote_codec.dart';
+export 'src/remote_publisher.dart';

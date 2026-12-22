@@ -179,6 +179,50 @@ jobs:
           cd app
           flutter test
 
+  android:
+    name: android (testes e build)
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Testes e APK de debug
+        run: cd android && bash gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain
+
+      # Só em tag e só quando a chave está nos secrets: sem ela o release sai
+      # sem APK em vez de publicar um APK que não instala por cima do próximo.
+      - name: APK assinado
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -e
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::warning::sem ANDROID_KEYSTORE_BASE64; release sem APK"
+            exit 0
+          fi
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/release.jks"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE"
+          (cd android && bash gradlew :app:assembleRelease --console=plain)
+          rm "$ANDROID_KEYSTORE"
+          mkdir -p dist-apk
+          cp android/app/build/outputs/apk/release/app-release.apk \
+            "dist-apk/quota_deck-${GITHUB_REF_NAME#v}-android.apk"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: quota_deck-android
+          path: dist-apk/*.apk
+          if-no-files-found: ignore
+          retention-days: 7
+
   build-macos:
     name: build macOS .app
     if: github.event_name != 'pull_request'
@@ -316,7 +360,7 @@ jobs:
     # Só o que vira asset: Windows e Linux. O macOS não entra (sem
     # notarização o release não leva binário), então uma falha de build-macos
     # não bloqueia a publicação. `verify` já garantiu tag x versão.
-    needs: [verify, build-windows, build-linux]
+    needs: [verify, build-windows, build-linux, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -334,10 +378,11 @@ jobs:
           cp artifacts/quota_deck-windows/*.zip release/
           cp artifacts/quota_deck-windows-installer/*.exe release/
           cp artifacts/quota_deck-linux/*.tar.gz release/
+          cp artifacts/quota_deck-android/*.apk release/ 2>/dev/null || true
           # Lista explícita: `*` incluiria o próprio SHA256SUMS num rerun.
           # (O tarball Linux chama-se quota_deck-linux.tar.gz, sem versão —
           # o glob anterior `quota_deck-*-linux.tar.gz` não casava com ele.)
-          (cd release && sha256sum quota_deck-*-windows.zip quota_deck-*-setup.exe quota_deck-linux.tar.gz > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS && cat SHA256SUMS)
+          (cd release && sha256sum quota_deck-*-windows.zip quota_deck-*-setup.exe quota_deck-linux.tar.gz $(ls quota_deck-*-android.apk 2>/dev/null) > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS && cat SHA256SUMS)
       # Notas do release = seção do CHANGELOG da tag (curada), não a lista
       # automática de PRs (Ponto 21). O job "verify" já confere que a seção
       # existe (tool/release_check.dart); aqui extraímos com fallback.

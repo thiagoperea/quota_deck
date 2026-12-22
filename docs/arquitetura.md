@@ -16,6 +16,8 @@ app/ (Flutter)
 packages/models   DTOs, config, status, redaction (Dart puro)
 packages/core     providers, cache, histórico SQLite, paths, doctor
 packages/cli      qdeck (usa o core diretamente)
+
+android/          app de leitura (Kotlin, Compose, widget Glance)
 ```
 
 - `packages/models` é Dart puro e sem `dart:io`; é importado por todos.
@@ -45,6 +47,17 @@ LocalQuotaApi
 ```
 
 Cada adapter lê a credencial local e consulta a fonte mais barata. O resultado é normalizado em `ProviderSnapshot` e renderizado nos cards.
+
+## Ver no celular
+
+```text
+RemotePublisher (core) ──cifrado──► relay ntfy ◄── app Android
+```
+
+Após cada leitura o app monta um `RemoteSnapshot` (mesma ordem e janelas
+visíveis do painel) e o publica quando muda, ou de hora em hora. O Android busca
+a última mensagem ao abrir e a cada 15 min. Protocolo e regras em
+[`celular.md`](celular.md).
 
 ## Bandeja e janela
 

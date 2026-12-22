@@ -41,6 +41,7 @@ Prazo alvo: confirmação em 48h; correção ou mitigação em 7 dias para crít
 - Windows: assinatura Authenticode **ainda não é feita** (planejado). O
   SmartScreen pode avisar ao executar o instalador.
 - Linux: pacotes assinados quando possível (ainda não).
+- Android: APK assinado com a chave do projeto.
 - Checksums: cada release publica `SHA256SUMS` com os hashes de todos os
   assets (zip e instalador do Windows, tar.gz do Linux). Confira com
   `sha256sum -c SHA256SUMS`. Isso detecta corrupção e troca acidental de
