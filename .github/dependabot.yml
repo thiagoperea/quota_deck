@@ -10,6 +10,11 @@ updates:
 
   # Dart/Flutter: mantém pubspecs e lockfiles em dia. Pacotes path-dep
   # internos são ignorados pelo Dependabot.
+  - package-ecosystem: 'gradle'
+    directory: '/android'
+    schedule:
+      interval: 'weekly'
+
   - package-ecosystem: 'pub'
     directory: '/app'
     schedule:

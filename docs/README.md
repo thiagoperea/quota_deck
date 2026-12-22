@@ -6,3 +6,4 @@
 - [`seguranca.md`](seguranca.md) — credenciais, redaction, permissões e sandbox.
 - [`providers/`](providers/) — detalhes de cada integração.
 - [`benchmarks.md`](benchmarks.md) — latência dos coletores.
+- [`celular.md`](celular.md) — como o app Android recebe as quotas (protocolo v1).

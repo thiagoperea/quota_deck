@@ -18,6 +18,7 @@ class AppPaths {
       File(p.join(dataDir.path, 'notifications.json'));
   File get updateFile => File(p.join(dataDir.path, 'update.json'));
   File get windowFile => File(p.join(dataDir.path, 'window.json'));
+  File get remoteFile => File(p.join(dataDir.path, 'remote.json'));
 
   static AppPaths forPlatform({
     Map<String, String>? env,

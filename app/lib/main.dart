@@ -6,7 +6,8 @@ import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:quota_deck_core/quota_deck_core.dart' show AppPaths;
+import 'package:quota_deck_core/quota_deck_core.dart'
+    show AppPaths, RemotePublisher;
 import 'package:window_manager/legacy.dart';
 
 import 'src/api/local_quota_api.dart';
@@ -111,8 +112,11 @@ Future<void> _main(List<String> args) async {
   // Geometria por modo (Ponto 20): carrega antes do primeiro show.
   final windowBoundsStore = WindowBoundsStore(paths.windowFile);
   await windowBoundsStore.load();
+  final remote = RemotePublisher(paths.remoteFile);
+  await remote.load();
   final state = AppState(
     api,
+    remote: remote,
     windowBoundsStore: windowBoundsStore,
     onLaunchAtLoginChanged: StartupService.setEnabled,
     isLaunchAtLoginEnabled: StartupService.isEnabled,

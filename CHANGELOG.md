@@ -1,5 +1,11 @@
 # Changelog
 
+## Não lançado
+
+### Ver no celular
+- App Android (`android/`) com lista e widget, atualizado a cada 15 min.
+- Desktop: **Configurações → Ver no celular** envia um resumo cifrado das quotas por um relay, pareado por QR code. Desligado por padrão.
+
 ## 1.0.0
 
 Auditoria completa de UX/usabilidade antes da primeira versão estável: os 22 pontos do caminho 0.9.x → 1.0 foram executados, testados um a um e aprovados em uso real — uso/restante sem ambiguidade, frescor por provedor, erros que não mentem, primeira execução sem pressão e CLI em paridade com a GUI. Sem mudança de contrato nos dados locais.

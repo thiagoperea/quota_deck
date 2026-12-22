@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:quota_deck_core/quota_deck_core.dart' show RemotePublisher;
 import 'package:quota_deck_models/quota_deck_models.dart';
 
 import '../api/quota_api.dart';
@@ -40,6 +41,7 @@ class AppState extends ChangeNotifier {
       null,
     ),
     this.windowBoundsStore,
+    this.remote,
     this.onRequestNotificationPermission,
     DateTime Function()? clock,
     this.initRetryBaseDelay = const Duration(seconds: 5),
@@ -86,6 +88,9 @@ class AppState extends ChangeNotifier {
   final Notifier? _notifier;
   final NotificationStateStore _notificationStore;
   final UpdateService? _updateService;
+
+  /// Envio para o celular; `null` em testes que não o exercitam.
+  final RemotePublisher? remote;
 
   /// Geometria persistida da janela por modo (Ponto 20); null em testes.
   final WindowBoundsStore? windowBoundsStore;
@@ -521,6 +526,7 @@ class AppState extends ChangeNotifier {
         unawaited(requestNotificationPermission());
       }
       unawaited(_evaluateNotifications(summary.envelope));
+      unawaited(_publishRemote());
       if (_config.checkUpdates) unawaited(checkForUpdates());
       // Na primeira execução a detecção define o que aparece no painel; nas
       // seguintes ela é complementar e não deve atrasar a abertura.
@@ -744,6 +750,7 @@ class AppState extends ChangeNotifier {
       _lastRefreshCompletedAt = _now();
       _safeNotify();
       unawaited(_evaluateNotifications(envelope));
+      unawaited(_publishRemote());
     } on ApiException catch (error) {
       _markRefreshFailed(provider);
       _error = error.message;
@@ -878,6 +885,8 @@ class AppState extends ChangeNotifier {
       }
       _scheduleTimer();
       _scheduleUpdateTimer();
+      // Ordem e janelas ocultas valem também no celular.
+      unawaited(_publishRemote());
       if (!previous.notificationsEnabled && saved.notificationsEnabled) {
         await requestNotificationPermission();
         final envelope = _envelope;
@@ -1034,7 +1043,8 @@ class AppState extends ChangeNotifier {
     // Antes do primeiro summary quem tenta de novo é o backoff do initialize.
     if (!_summaryLoaded) return;
     if (!_windowActive) {
-      final interval = _config.notificationsEnabled
+      final interval =
+          _config.notificationsEnabled || (remote?.enabled ?? false)
           ? hiddenRefreshWithNotifications
           : hiddenRefreshWithoutNotifications;
       final now = _now();
@@ -1049,6 +1059,26 @@ class AppState extends ChangeNotifier {
     if (a == null) return b;
     if (b == null) return a;
     return a.isAfter(b) ? a : b;
+  }
+
+  /// Gera o código (liga o envio ou troca o anterior) e já envia.
+  Future<void> pairRemote() async {
+    await remote?.pair();
+    _safeNotify();
+    unawaited(_publishRemote());
+  }
+
+  Future<void> disableRemote() async {
+    await remote?.disable();
+    _safeNotify();
+  }
+
+  Future<void> _publishRemote() async {
+    final publisher = remote;
+    final envelope = _envelope;
+    if (publisher == null || !publisher.enabled || envelope == null) return;
+    await publisher.publish(RemoteSnapshot.fromEnvelope(envelope, _config));
+    _safeNotify();
   }
 
   /// Pede permissão de notificação (macOS) quando o usuário ativa o recurso.

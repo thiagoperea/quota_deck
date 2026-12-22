@@ -17,7 +17,7 @@ O QuotaDeck lê credenciais locais. A regra é simples: ler o mínimo, guardar o
 
 - **Somente leitura.** O app não escreve credenciais.
 - **Sem refresh OAuth.** Token expirado vira mensagem para abrir a ferramenta original.
-- **Sem telemetria nem servidor intermediário.** A credencial sai da
+- **Sem telemetria.** Não há servidor intermediário para credenciais: elas saem da
   máquina apenas para o endpoint oficial do próprio provedor (ver
   "Tráfego de rede" abaixo); nenhuma cópia vai para terceiros.
 - **Sem daemon.** O desktop não expõe HTTP nem cria cookie/token. A única
@@ -38,10 +38,24 @@ Tudo o que sai da máquina, sem exceção:
 | `chatgpt.com/backend-api/wham/usage` (Codex) | Token da sua sessão Codex (leitura de quota) | idem |
 | `opencode.ai/zen/go/v1/usage` (OpenCode) | Chave da sua conta OpenCode Go (leitura de quota) | idem |
 | `127.0.0.1:<porta>` (Antigravity) | Nada sai da máquina: RPC no loopback para o daemon local | manter o app Antigravity aberto |
+| `quotadeck.duckdns.org` (só com **Ver no celular** ligado) | Resumo das quotas cifrado, sem token, conta ou e-mail | Desligado por padrão |
 | `api.github.com/repos/thiagoperea/quota_deck/releases/latest` | GET sem credencial e sem dado de uso | Configurações → "Verificar novas versões" (desligável; padrão: 1×/dia) |
 
-Não há analytics, crash reporting nem servidor próprio: nada disso
-existe no código.
+Não há analytics nem crash reporting: nada disso existe no código.
+
+## Ver no celular
+
+Opcional. O protocolo está em [`celular.md`](celular.md).
+
+- **O que vai:** provedor, janelas, percentual usado, horário de reset e código
+  de erro. Nunca token, conta, e-mail, plano ou mensagem de erro.
+- **Cifra:** AES-256-GCM com chave gerada no PC, passada ao celular só pelo QR
+  code. No PC fica em `remote.json` (fora do `config.json`); no celular, cifrada
+  pelo Android Keystore e fora do backup.
+- **Relay:** um [ntfy](https://ntfy.sh) mantido pelo autor, sem login, com
+  retenção de 72 h. Quem o opera vê IP, horários, tamanho e tópico, **não** o
+  conteúdo. Não há garantia de disponibilidade.
+- **Quem tem o QR code vê as quotas.** Se ele vazar, use "Gerar novo código".
 
 ## Credenciais por SO
 
