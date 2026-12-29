@@ -22,7 +22,7 @@ dependencies:
   ffi: ^2.2.0
   flutter_svg: ^2.3.2
   nativeapi: ^0.6.3
-  nativeapi_flutter: ^0.6.3
+  nativeapi_flutter: ^0.6.4
   local_notifier: ^0.1.6
   cupertino_ui: ^1.1.8
   material_ui: ^1.13.0
