@@ -9,6 +9,8 @@ Correções de uma auditoria. Atualização recomendada.
 - **Cache**: um valor estimado com erro não substitui uma leitura mais recente; o lock do arquivo não gira para sempre quando não pode ser criado.
 - **Notificações**: o aviso sai mesmo com o painel visível e também para dados do histórico local.
 - **Instalador (Windows)**: a desinstalação não apaga mais a pasta de instalação inteira.
+- **Encerramento**: o app espera o processo de leitura fechar o histórico antes de sair.
+- **Dependências**: atualizadas as bibliotecas do desktop, o build do Android e o CI.
 
 ## 1.1.1
 
