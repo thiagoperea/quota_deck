@@ -7,6 +7,9 @@ updates:
     directory: '/'
     schedule:
       interval: 'weekly'
+    groups:
+      minor-e-patch:
+        update-types: ['minor', 'patch']
 
   # Dart/Flutter: mantém pubspecs e lockfiles em dia. Pacotes path-dep
   # internos são ignorados pelo Dependabot.
@@ -14,23 +17,38 @@ updates:
     directory: '/android'
     schedule:
       interval: 'weekly'
+    groups:
+      minor-e-patch:
+        update-types: ['minor', 'patch']
 
   - package-ecosystem: 'pub'
     directory: '/app'
     schedule:
       interval: 'weekly'
+    groups:
+      minor-e-patch:
+        update-types: ['minor', 'patch']
 
   - package-ecosystem: 'pub'
     directory: '/packages/models'
     schedule:
       interval: 'weekly'
+    groups:
+      minor-e-patch:
+        update-types: ['minor', 'patch']
 
   - package-ecosystem: 'pub'
     directory: '/packages/core'
     schedule:
       interval: 'weekly'
+    groups:
+      minor-e-patch:
+        update-types: ['minor', 'patch']
 
   - package-ecosystem: 'pub'
     directory: '/packages/cli'
     schedule:
       interval: 'weekly'
+    groups:
+      minor-e-patch:
+        update-types: ['minor', 'patch']

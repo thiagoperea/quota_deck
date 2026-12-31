@@ -451,10 +451,18 @@ class _CoreClient {
     _closed = true;
     final toWorker = _toWorker;
     if (toWorker != null && !_dead) {
+      // Espera o worker sair de fato: matá-lo no meio do `dispose` deixa o
+      // banco do histórico aberto (no Windows, o arquivo fica preso).
+      final exited = ReceivePort();
+      _isolate?.addOnExitListener(exited.sendPort);
       try {
         toWorker.send({'id': -1, 'op': 'shutdown'});
-      } catch (_) {}
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+        await exited.first.timeout(const Duration(seconds: 2));
+      } catch (_) {
+        // Preso numa leitura: o `kill` abaixo encerra.
+      } finally {
+        exited.close();
+      }
     }
     _isolate?.kill(priority: Isolate.immediate);
     _fromWorker.close();
