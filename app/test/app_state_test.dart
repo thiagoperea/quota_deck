@@ -1019,7 +1019,7 @@ void main() {
     expect(notified, 1);
   });
 
-  test('travessia com a janela ativa é registrada sem toast', () async {
+  test('travessia com a janela ativa também avisa, uma vez só', () async {
     final api = SingleWindowApi(used: 85);
     final notifier = RecordingNotifier();
     final state = AppState(api, notifier: notifier);
@@ -1027,22 +1027,22 @@ void main() {
 
     await state.initialize();
     await Future<void>.delayed(const Duration(milliseconds: 10));
-    expect(notifier.shown, isEmpty, reason: 'painel à frente: sem toast');
+    expect(notifier.shown, hasLength(1), reason: 'janela pode estar coberta');
 
     state.setWindowActive(false);
     await state.refresh(silent: true);
     await Future<void>.delayed(const Duration(milliseconds: 10));
     expect(
       notifier.shown,
-      isEmpty,
-      reason: 'o aviso de 85% já foi registrado com a janela aberta',
+      hasLength(1),
+      reason: 'o aviso de 85% não se repete ao esconder a janela',
     );
 
     api.used = 97;
     await state.refresh(silent: true);
     await Future<void>.delayed(const Duration(milliseconds: 10));
-    expect(notifier.shown, hasLength(1));
-    expect(notifier.shown.single.title, contains('limite'));
+    expect(notifier.shown, hasLength(2));
+    expect(notifier.shown.last.title, contains('limite'));
   });
 
   test(

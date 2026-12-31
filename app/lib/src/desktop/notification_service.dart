@@ -100,8 +100,16 @@ class NotificationPolicy {
       if (!config.isEnabled(snapshot.provider)) continue;
       // Só pula o que não tem dado confiável: erro de autenticação (a janela
       // não é do usuário atual) ou snapshot sem janelas. Um 429/erro de rede
-      // com janelas válidas (cache) ainda deve avisar ao cruzar o limiar.
-      if (snapshot.windows.isEmpty || hasAuthError(snapshot)) continue;
+      // com janelas válidas (cache) ainda deve avisar ao cruzar o limiar, e o
+      // histórico local também: ele é do Desktop logado nesta máquina, mesmo
+      // com o token da API recusado.
+      final fromHistory = snapshot.windows.every(
+        (window) => window.source == SourceKind.log,
+      );
+      if (snapshot.windows.isEmpty ||
+          (hasAuthError(snapshot) && !fromHistory)) {
+        continue;
+      }
       for (final window in snapshot.windows) {
         final visibility = config.visibilityFor(snapshot.provider, window.id);
         if (visibility == WindowVisibility.hidden) continue;

@@ -24,6 +24,9 @@ DefaultDirName={localappdata}\Programs\QuotaDeck
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 DisableDirPage=auto
+; O padrão acrescenta ao log de desinstalação anterior, o que manteria a
+; antiga entrada que apagava {app} inteiro em quem atualiza.
+UninstallLogMode=overwrite
 LicenseFile=..\LICENSE
 OutputDir=..\dist-installer
 OutputBaseFilename=quota_deck-{#MyAppVersion}-setup
@@ -61,7 +64,6 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Abrir {#MyAppName}"; Flags: now
 
 [UninstallDelete]
 ; Mantém config/cache/histórico em %APPDATA%\QuotaDeck por padrão.
-Type: filesandordirs; Name: "{app}"
 ; Atalho criado pelo local_notifier para habilitar toasts no Windows.
 Type: files; Name: "{userprograms}\QuotaDeck.lnk"
 

@@ -16,6 +16,39 @@ class ProcessResultData {
   bool get ok => exitCode == 0;
 }
 
+/// Ferramentas do Windows chamadas pelo nome. O Windows procura o executável
+/// no diretório atual antes do System32, então um `where.exe` dentro de um
+/// repositório clonado seria executado.
+const _windowsTools = {
+  'where': r'System32\where.exe',
+  'tasklist': r'System32\tasklist.exe',
+  'taskkill': r'System32\taskkill.exe',
+  'cmd': r'System32\cmd.exe',
+  'reg': r'System32\reg.exe',
+  'rundll32': r'System32\rundll32.exe',
+  'powershell': r'System32\WindowsPowerShell\v1.0\powershell.exe',
+};
+
+String get _windowsRoot => Platform.environment['SystemRoot'] ?? r'C:\Windows';
+
+/// Caminho completo de uma ferramenta do sistema no Windows. Outros nomes e
+/// outras plataformas voltam como vieram.
+String systemExecutable(String name) {
+  final relative = Platform.isWindows ? _windowsTools[name] : null;
+  return relative == null ? name : '$_windowsRoot\\$relative';
+}
+
+/// Impede que o `cmd` de um shim (`codex.cmd` chamando `node`) procure no
+/// diretório atual.
+Map<String, String>? _childEnvironment(Map<String, String>? environment) =>
+    Platform.isWindows
+    ? {...?environment, 'NoDefaultCurrentDirectoryInExePath': '1'}
+    : environment;
+
+/// Os filhos não herdam o diretório de onde o `qdeck` foi chamado.
+String? _childDirectory(String? workingDirectory) =>
+    workingDirectory ?? (Platform.isWindows ? '$_windowsRoot\\System32' : null);
+
 abstract class ProcessRunner {
   Future<ProcessResultData> run(
     String executable,
@@ -52,7 +85,7 @@ final Set<int> ownChildPids = <int>{};
 Future<void> killProcessTree(Process process) async {
   if (Platform.isWindows) {
     try {
-      await Process.run('taskkill', [
+      await Process.run(systemExecutable('taskkill'), [
         '/T',
         '/F',
         '/PID',
@@ -92,10 +125,10 @@ class DartProcessRunner implements ProcessRunner {
     String? workingDirectory,
   }) async {
     final process = await Process.start(
-      executable,
+      systemExecutable(executable),
       args,
-      environment: environment,
-      workingDirectory: workingDirectory,
+      environment: _childEnvironment(environment),
+      workingDirectory: _childDirectory(workingDirectory),
       runInShell: false,
     );
     ownChildPids.add(process.pid);
@@ -144,9 +177,10 @@ class DartProcessRunner implements ProcessRunner {
     Map<String, String>? environment,
   }) async {
     final process = await Process.start(
-      executable,
+      systemExecutable(executable),
       args,
-      environment: environment,
+      environment: _childEnvironment(environment),
+      workingDirectory: _childDirectory(null),
       runInShell: false,
     );
     ownChildPids.add(process.pid);

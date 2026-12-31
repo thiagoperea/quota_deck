@@ -338,8 +338,11 @@ class SystemDiscovery {
   Future<String?> _whichImpl(String name) async {
     try {
       final cmd = Platform.isWindows ? 'where' : 'which';
+      // No Windows, `where nome` procura antes no diretório atual: um
+      // `codex.cmd` dentro de um repositório clonado seria executado.
+      // `$PATH:nome` restringe a busca ao PATH.
       final result = await process.run(cmd, [
-        name,
+        Platform.isWindows ? '\$PATH:$name' : name,
       ], timeout: const Duration(seconds: 5));
       if (!result.ok) return null;
       final lines = result.stdout

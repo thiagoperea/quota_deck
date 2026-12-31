@@ -1,3 +1,7 @@
+# 1.1.2
+
+- Versão alinhada com o app (sem mudanças próprias).
+
 # 1.1.1
 
 - Versão alinhada com o app (sem mudanças próprias).

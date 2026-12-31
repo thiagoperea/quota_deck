@@ -129,8 +129,13 @@ class ClaudeProvider implements ProviderAdapter {
     // Falha de transporte (timeout, sem rede) também não pode impedir os
     // fallbacks; só é relançada se nada funcionar.
     Exception? transportError;
+    // Um token foi de fato enviado e a API recusou ou respondeu errado. Vai
+    // junto do histórico: senão um 401 fica escondido atrás de dado antigo.
+    // Sem token nenhum (só Desktop), o histórico segue sem erro.
+    QdeckException? apiError;
 
     // 1. Sessão da CLI, quando existir e estiver válida.
+    var sent = false;
     try {
       final creds = await _readCredentials(ctx);
       if (creds == null || creds.accessToken.isEmpty) {
@@ -148,6 +153,7 @@ class ClaudeProvider implements ProviderAdapter {
           details: {'expiresAt': formatDate(creds.expiresAt)},
         );
       } else {
+        sent = true;
         return await _fetchUsage(
           ctx,
           accessToken: creds.accessToken,
@@ -159,6 +165,7 @@ class ClaudeProvider implements ProviderAdapter {
       }
     } on QdeckException catch (error) {
       firstError = error;
+      if (sent) apiError = error;
       if (error.code == QdeckErrorCode.rateLimited) rateLimited = error;
     } on Exception catch (error) {
       transportError = error;
@@ -183,6 +190,7 @@ class ClaudeProvider implements ProviderAdapter {
           );
         } on QdeckException catch (error) {
           firstError = error;
+          apiError = error;
           if (error.code == QdeckErrorCode.rateLimited) rateLimited = error;
         } on Exception catch (error) {
           transportError ??= error;
@@ -195,10 +203,20 @@ class ClaudeProvider implements ProviderAdapter {
     // 3. Histórico local do Desktop: estimado, mas melhor que nada.
     final desktop = await _readDesktop(ctx);
     if (desktop != null) {
-      // O erro de rate limit vai junto: o serviço aplica o backoff mesmo
-      // devolvendo o histórico.
-      if (rateLimited != null) {
-        return desktop.copyWith(errors: [rateLimited.toInfo()]);
+      // A falha vai junto (no rate limit, o serviço também aplica o backoff
+      // mesmo devolvendo o histórico).
+      final failure =
+          rateLimited ??
+          apiError ??
+          (transportError == null
+              ? null
+              : QdeckException(
+                  code: QdeckErrorCode.network,
+                  provider: id,
+                  message: 'Sem conexão ao consultar o Claude.',
+                ));
+      if (failure != null) {
+        return desktop.copyWith(errors: [failure.toInfo()]);
       }
       return desktop;
     }
@@ -337,7 +355,8 @@ class ClaudeProvider implements ProviderAdapter {
     if (usage == null) return null;
     final age = ctx.now().difference(usage.seenAt);
     final windows = <QuotaWindow>[];
-    if (usage.fiveHour != null) {
+    // Amostra mais velha que a própria janela não diz nada sobre ela.
+    if (usage.fiveHour != null && age <= const Duration(hours: 5)) {
       final used = clampPercent(usage.fiveHour!);
       windows.add(
         QuotaWindow(
@@ -351,7 +370,7 @@ class ClaudeProvider implements ProviderAdapter {
         ),
       );
     }
-    if (usage.sevenDay != null) {
+    if (usage.sevenDay != null && age <= const Duration(days: 7)) {
       final used = clampPercent(usage.sevenDay!);
       windows.add(
         QuotaWindow(

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.2
+
+Correções de uma auditoria. Atualização recomendada.
+
+- **Segurança (Windows)**: ferramentas do sistema são chamadas pelo caminho completo e o diretório atual sai da busca, para um executável dentro de um repositório clonado não rodar no lugar delas.
+- **Claude**: falha da API (token recusado, sem conexão) passa a aparecer junto do histórico local; amostras mais velhas que a própria janela são ignoradas.
+- **Cache**: um valor estimado com erro não substitui uma leitura mais recente; o lock do arquivo não gira para sempre quando não pode ser criado.
+- **Notificações**: o aviso sai mesmo com o painel visível e também para dados do histórico local.
+- **Instalador (Windows)**: a desinstalação não apaga mais a pasta de instalação inteira.
+
 ## 1.1.1
 
 - **Android**: novo visual do app e do widget (tema claro/escuro, ícone, logos dos provedores e horário da coleta).

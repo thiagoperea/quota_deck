@@ -1104,15 +1104,14 @@ class AppState extends ChangeNotifier {
 
   Future<void> _evaluateNotifications(SnapshotEnvelope envelope) async {
     if (!_config.notificationsEnabled) return;
-    // A travessia é sempre registrada (dedupe), mesmo com o painel à frente;
-    // só o toast é suprimido nesse caso, porque o usuário já vê o estado. Sem
-    // isso, esconder a janela logo depois disparava um aviso "atrasado".
+    // O toast sai mesmo com o painel visível: a janela pode estar atrás de
+    // outras, e a travessia só é avisada uma vez (dedupe).
     final messages = _notificationPolicy.evaluate(
       envelope: envelope,
       config: _config,
     );
     final notifier = _notifier;
-    if (!_windowActive && notifier != null) {
+    if (notifier != null) {
       for (final message in messages) {
         await notifier.show(message);
       }

@@ -106,12 +106,12 @@ void main() {
           stdout: 'codex 1.0.0',
           stderr: '',
         ),
-        'where codex': const ProcessResultData(
+        r'where $PATH:codex': const ProcessResultData(
           exitCode: 0,
           stdout: 'C:\\tools\\codex.cmd',
           stderr: '',
         ),
-        'where codex.cmd': const ProcessResultData(
+        r'where $PATH:codex.cmd': const ProcessResultData(
           exitCode: 0,
           stdout: 'C:\\tools\\codex.cmd',
           stderr: '',
@@ -188,7 +188,7 @@ void main() {
         '${temp.path}${Platform.pathSeparator}bin${Platform.pathSeparator}codex';
     final process = FakeProcessRunner(
       results: {
-        'where codex': ProcessResultData(
+        r'where $PATH:codex': ProcessResultData(
           exitCode: 0,
           stdout: '$binPath\n',
           stderr: '',
@@ -225,12 +225,12 @@ void main() {
       final session = FakeProcessSession();
       final process = FakeProcessRunner(
         results: {
-          'where codex': const ProcessResultData(
+          r'where $PATH:codex': const ProcessResultData(
             exitCode: 0,
             stdout: 'C:\\tools\\codex.cmd',
             stderr: '',
           ),
-          'where codex.cmd': const ProcessResultData(
+          r'where $PATH:codex.cmd': const ProcessResultData(
             exitCode: 0,
             stdout: 'C:\\tools\\codex.cmd',
             stderr: '',
