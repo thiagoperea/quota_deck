@@ -54,7 +54,7 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     // O org.json do Android é só um stub nos testes de JVM.
-    testImplementation("org.json:json:20251224")
+    testImplementation("org.json:json:20261213")
 }
 
 tasks.withType<Test>().configureEach {
