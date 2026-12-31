@@ -558,7 +558,12 @@ class DefaultQuotaService implements QuotaService {
       if (disposableClient) readClient.close();
     }
 
-    cache.put(snapshot);
+    // Fallback estimado que carrega uma falha não toma o lugar de uma leitura
+    // mais recente já em cache.
+    final cached = snapshot.errors.isEmpty ? null : cache.getStale(adapter.id);
+    final keepCached =
+        cached != null && cached.fetchedAt.isAfter(snapshot.fetchedAt);
+    if (!keepCached) cache.put(snapshot);
     // Leitura "boa" que ainda carrega um 429 (ex.: Claude caiu para o
     // histórico local porque a API limitou): mantém o backoff em vez de
     // limpá-lo, senão cada polling volta a bater na API.
@@ -569,6 +574,15 @@ class DefaultQuotaService implements QuotaService {
       _applyBackoff(adapter.id, limited.details);
     } else {
       cache.clearBackoff(adapter.id);
+    }
+    if (keepCached) {
+      return cached.copyWith(
+        stale: true,
+        errors: snapshot.errors.fold<List<QdeckErrorInfo>>(
+          cached.errors,
+          _mergeError,
+        ),
+      );
     }
     try {
       historyStore?.appendSnapshot(snapshot);

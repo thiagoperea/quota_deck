@@ -1,3 +1,7 @@
+# 1.1.2
+
+- Recompilado com as correções do core.
+
 # 1.1.1
 
 - Versão alinhada com o app (sem mudanças próprias).

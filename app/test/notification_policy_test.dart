@@ -43,6 +43,25 @@ AppConfig _config() => AppConfig.defaults().copyWith(
 );
 
 void main() {
+  test('histórico local avisa mesmo com o token recusado', () {
+    final snapshot = _snapshot(
+      used: 100,
+      stale: true,
+      errors: const [QdeckErrorInfo(code: 'AUTH_EXPIRED', message: '401')],
+    );
+    final history = snapshot.copyWith(
+      windows: [snapshot.windows.single.copyWith(source: SourceKind.log)],
+    );
+    final messages = NotificationPolicy().evaluate(
+      envelope: SnapshotEnvelope(
+        generatedAt: DateTime.utc(2026, 11, 10, 12),
+        results: [history],
+      ),
+      config: _config(),
+    );
+    expect(messages, hasLength(1));
+  });
+
   test('avisa uma vez ao cruzar o limiar de aviso', () {
     final policy = NotificationPolicy();
     final config = _config();

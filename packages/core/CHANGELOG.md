@@ -1,3 +1,9 @@
+# 1.1.2
+
+- Windows: ferramentas do sistema pelo caminho completo; `where` restrito ao PATH.
+- Claude: erro da API acompanha o histórico local; amostra mais velha que a janela é ignorada.
+- Cache: fallback com erro não substitui leitura mais nova; lock respeita o prazo em qualquer falha.
+
 # 1.1.1
 
 - Versão alinhada com o app (sem mudanças próprias).

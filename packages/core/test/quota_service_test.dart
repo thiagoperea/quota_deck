@@ -29,7 +29,8 @@ class _FlakyWhichRunner implements ProcessRunner {
       }
       return ProcessResultData(
         exitCode: 0,
-        stdout: '/usr/local/bin/${args.isEmpty ? 'x' : args.first}\n',
+        stdout:
+            '/usr/local/bin/${args.isEmpty ? 'x' : args.first.split(':').last}\n',
         stderr: '',
       );
     }

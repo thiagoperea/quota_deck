@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:quota_deck_core/quota_deck_core.dart' show systemExecutable;
 
 /// Registra/remove o QuotaDeck da inicialização automática do sistema.
 ///
@@ -30,7 +31,7 @@ class StartupService {
   static Future<bool> isEnabled() async {
     try {
       if (Platform.isWindows) {
-        final result = await Process.run('reg', [
+        final result = await Process.run(systemExecutable('reg'), [
           'query',
           _runKey,
           '/v',
@@ -52,7 +53,7 @@ class StartupService {
 
   static Future<bool> _setWindows(bool enabled) async {
     if (!enabled) {
-      final result = await Process.run('reg', [
+      final result = await Process.run(systemExecutable('reg'), [
         'delete',
         _runKey,
         '/v',
@@ -62,7 +63,7 @@ class StartupService {
       if (result.exitCode == 0) return true;
       // `reg delete` também falha quando o valor já não existe: isso é
       // sucesso. Qualquer outra falha (permissão, política) não é.
-      final query = await Process.run('reg', [
+      final query = await Process.run(systemExecutable('reg'), [
         'query',
         _runKey,
         '/v',
@@ -71,7 +72,7 @@ class StartupService {
       return query.exitCode != 0;
     }
     final command = '"${Platform.resolvedExecutable}" --startup';
-    final result = await Process.run('reg', [
+    final result = await Process.run(systemExecutable('reg'), [
       'add',
       _runKey,
       '/v',

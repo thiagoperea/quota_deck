@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:quota_deck_core/quota_deck_core.dart' show systemExecutable;
+
 /// Dados da última release publicada no GitHub.
 class UpdateInfo {
   const UpdateInfo({required this.version, required this.url, this.notes});
@@ -206,7 +208,7 @@ class UpdateService {
       if (Platform.isWindows) {
         // `rundll32` abre no navegador padrão sem passar por um shell, então
         // metacaracteres da URL não viram comando.
-        await Process.start('rundll32', [
+        await Process.start(systemExecutable('rundll32'), [
           'url.dll,FileProtocolHandler',
           target,
         ]);

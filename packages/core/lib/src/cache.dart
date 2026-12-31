@@ -67,11 +67,12 @@ Future<ExclusiveFileLock> acquireExclusiveLock(
         final stat = await lockFile.stat();
         if (DateTime.now().difference(stat.modified) > stealAfter) {
           await lockFile.delete();
-          continue;
         }
       } catch (_) {
-        continue;
+        // Sumiu ou não dá para apagar: cai no prazo abaixo.
       }
+      // Toda falha respeita o prazo: se o `create` falha de forma persistente
+      // (permissão, antivírus), pular a checagem gira para sempre.
       if (DateTime.now().isAfter(deadline)) {
         throw TimeoutException(
           'Tempo esgotado esperando o lock de ${target.path}.',
